@@ -1,1 +1,21 @@
-
+name: Create key
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  key:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate
+        env:
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          test -n "$KS_PASS"
+          keytool -genkeypair -keystore signing.jks -storepass:env KS_PASS \
+            -alias mawad -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Mawad"
+          base64 -w0 signing.jks > keystore.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: keystore
+          path: keystore.txt
+          retention-days: 1
