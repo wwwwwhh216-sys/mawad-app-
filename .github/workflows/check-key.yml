@@ -1,0 +1,15 @@
+name: Check key
+on:
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          echo "length=${#KS_B64}"
+          case "$KS_B64" in MII*) echo "start=OK" ;; *) echo "::error::Secret does not start with MII"; exit 1 ;; esac
+          printf '%s' "$KS_B64" | base64 -d > k.jks || { echo "::error::Base64 is damaged"; exit 1; }
+          keytool -list -keystore k.jks -storepass:env KS_PASS
