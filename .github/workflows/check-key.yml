@@ -1,15 +1,27 @@
-name: Check key
+name: Create key
 on:
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
-  check:
+  key:
     runs-on: ubuntu-latest
     steps:
-      - env:
-          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+      - name: Create key and save to secret
+        env:
           KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          GH_TOKEN: ${{ secrets.GH_ADMIN_TOKEN }}
         run: |
-          echo "length=${#KS_B64}"
-          case "$KS_B64" in MII*) echo "start=OK" ;; *) echo "::error::Secret does not start with MII"; exit 1 ;; esac
-          printf '%s' "$KS_B64" | base64 -d > k.jks || { echo "::error::Base64 is damaged"; exit 1; }
-          keytool -list -keystore k.jks -storepass:env KS_PASS
+          set -euo pipefail
+          if [ ${#KS_PASS} -lt 6 ]; then echo "::error::KEYSTORE_PASSWORD missing or too short"; exit 1; fi
+          if [ -z "$GH_TOKEN" ]; then echo "::error::GH_ADMIN_TOKEN missing"; exit 1; fi
+          keytool -genkeypair -keystore signing.jks -storepass:env KS_PASS -alias mawad -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Mawad"
+          keytool -list -keystore signing.jks -storepass:env KS_PASS -alias mawad
+          base64 -w0 signing.jks | gh secret set KEYSTORE_BASE64 --repo "$GITHUB_REPOSITORY"
+          echo "KEYSTORE_BASE64 saved"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: keystore-backup
+          path: signing.jks
+          if-no-files-found: error
+          retention-days: 1
