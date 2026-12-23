@@ -1,17 +1,21 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
 late final Database db;
-const units = ['كيس', 'طن', 'متر', 'متر مكعب', 'قطعة'];
+const units = ['قطعة', 'متر', 'لفة', 'كيس', 'طن', 'متر مكعب'];
+const cats = ['شاشات وتلفزيونات', 'سخانات', 'مراوح ومبردات', 'خلاطات', 'أجهزة منزلية', 'وايرات وكهربائيات', 'أخرى'];
+const navy = Color(0xFF10263F), gold = Color(0xFFD99A2B);
 const maxMoney = 1000000000, maxQty = 1000000000; // الكمية بأجزاء الألف
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   db = await openDatabase(
     p.join(await getDatabasesPath(), 'mawad.db'),
-    version: 2,
+    version: 3,
     onConfigure: (d) => d.execute('PRAGMA foreign_keys = ON'),
     onCreate: (d, _) async {
       await d.execute('''
@@ -22,9 +26,11 @@ Future<void> main() async {
           sale_price INTEGER NOT NULL CHECK(sale_price >= 0),
           archived INTEGER NOT NULL DEFAULT 0)''');
       await upgrade(d);
+      await upgrade3(d);
     },
     onUpgrade: (d, old, _) async {
       if (old < 2) await upgrade(d);
+      if (old < 3) await upgrade3(d);
     },
   );
   runApp(const App());
@@ -54,6 +60,22 @@ Future<void> upgrade(Database d) async {
       total INTEGER NOT NULL)''');
 }
 
+/// الإصدار 3: حقول الأجهزة، بدون حذف أي شي
+Future<void> upgrade3(Database d) async {
+  for (final c in [
+    "materials ADD COLUMN category TEXT NOT NULL DEFAULT 'أخرى'",
+    "materials ADD COLUMN brand TEXT NOT NULL DEFAULT ''",
+    "materials ADD COLUMN model TEXT NOT NULL DEFAULT ''",
+    "materials ADD COLUMN barcode TEXT NOT NULL DEFAULT ''",
+    "materials ADD COLUMN warranty INTEGER NOT NULL DEFAULT 0",
+    "materials ADD COLUMN image BLOB",
+    "invoice_lines ADD COLUMN serial TEXT NOT NULL DEFAULT ''",
+    "invoice_lines ADD COLUMN warranty INTEGER NOT NULL DEFAULT 0",
+  ]) {
+    await d.execute('ALTER TABLE $c');
+  }
+}
+
 class App extends StatelessWidget {
   const App({super.key});
   @override
@@ -63,9 +85,15 @@ class App extends StatelessWidget {
         supportedLocales: const [Locale('ar', 'IQ')],
         localizationsDelegates: GlobalMaterialLocalizations.delegates,
         theme: ThemeData(
-            colorSchemeSeed: const Color(0xFF00695C),
-            inputDecorationTheme:
-                const InputDecorationTheme(border: OutlineInputBorder())),
+          colorScheme: ColorScheme.fromSeed(seedColor: navy, primary: navy, secondary: gold),
+          scaffoldBackgroundColor: const Color(0xFFF3F4F7),
+          appBarTheme: const AppBarTheme(backgroundColor: navy, foregroundColor: Colors.white),
+          inputDecorationTheme: InputDecorationTheme(
+              filled: true, fillColor: Colors.white,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(14))),
+          filledButtonTheme: FilledButtonThemeData(
+              style: FilledButton.styleFrom(minimumSize: const Size(64, 52))),
+        ),
         home: const HomePage(),
       );
 }
@@ -125,38 +153,44 @@ class HomePage extends StatelessWidget {
   const HomePage({super.key});
   @override
   Widget build(BuildContext context) {
-    Widget card(IconData icon, String title, String sub, VoidCallback onTap) =>
-        Card(
-          margin: const EdgeInsets.only(bottom: 12),
-          child: ListTile(
-            contentPadding: const EdgeInsets.all(16),
-            leading: CircleAvatar(radius: 26, child: Icon(icon)),
-            title: Text(title, style: Theme.of(context).textTheme.titleLarge),
-            subtitle: Text(sub),
-            onTap: onTap,
+    Widget tile(IconData icon, String title, Color color, Widget page) => Material(
+          color: color,
+          borderRadius: BorderRadius.circular(22),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(22),
+            onTap: () => open(context, page),
+            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(icon, size: 44, color: Colors.white),
+              const SizedBox(height: 10),
+              Text(title, style: const TextStyle(color: Colors.white, fontSize: 19, fontWeight: FontWeight.bold)),
+            ]),
           ),
         );
     return Scaffold(
-      appBar: AppBar(title: const Text('مخزن المواد')),
-      body: ListView(padding: const EdgeInsets.all(16), children: [
-        card(Icons.point_of_sale, 'بيع جديد', 'فاتورة بيع نقداً أو بالدين',
-            () => open(context, const InvoicePage(sale: true))),
-        card(Icons.local_shipping, 'شراء جديد', 'فاتورة شراء وزيادة المخزون',
-            () => open(context, const InvoicePage(sale: false))),
-        card(Icons.add_box, 'إضافة مادة', 'تسجيل مادة جديدة', () async {
-          final ok = await showDialog<bool>(
-              context: context, builder: (_) => const AddDialog());
-          if (ok == true && context.mounted) toast(context, 'تم حفظ المادة');
-        }),
-        card(Icons.inventory_2, 'المواد', 'البحث والأسعار والمخزون',
-            () => open(context, const MaterialsPage())),
-      ]),
+      appBar: AppBar(title: const Text('إدارة المخزن'), centerTitle: true),
+      body: GridView.count(
+          padding: const EdgeInsets.all(16),
+          crossAxisCount: 2, mainAxisSpacing: 14, crossAxisSpacing: 14,
+          children: [
+            tile(Icons.point_of_sale, 'بيع جديد', const Color(0xFF0F7B5F), const InvoicePage(sale: true)),
+            tile(Icons.local_shipping, 'شراء جديد', const Color(0xFF1F5C99), const InvoicePage(sale: false)),
+            tile(Icons.add_box, 'إضافة مادة', const Color(0xFFB7791F), const MaterialForm()),
+            tile(Icons.inventory_2, 'المواد', navy, const MaterialsPage()),
+          ]),
     );
   }
 }
 
+Widget thumb(Object? image) => ClipRRect(
+    borderRadius: BorderRadius.circular(12),
+    child: image == null
+        ? Container(width: 56, height: 56, color: const Color(0xFFE5E9F0), child: const Icon(Icons.devices_other, color: navy))
+        : Image.memory(image as Uint8List, width: 56, height: 56, fit: BoxFit.cover, gaplessPlayback: true));
+
+/// شاشة المواد، وتستعمل أيضاً لاختيار مادة للفاتورة (pick)
 class MaterialsPage extends StatefulWidget {
-  const MaterialsPage({super.key});
+  const MaterialsPage({super.key, this.pick = false});
+  final bool pick;
   @override
   State<MaterialsPage> createState() => _MaterialsPageState();
 }
@@ -164,6 +198,7 @@ class MaterialsPage extends StatefulWidget {
 class _MaterialsPageState extends State<MaterialsPage> {
   List<Map<String, Object?>> rows = [];
   String query = '';
+  String? cat;
 
   @override
   void initState() {
@@ -172,49 +207,66 @@ class _MaterialsPageState extends State<MaterialsPage> {
   }
 
   Future<void> load() async {
+    final like = '%${latin(query)}%', raw = '%$query%';
     final r = await db.query('materials',
-        where: 'archived = 0 AND name LIKE ?',
-        whereArgs: ['%$query%'],
+        where: 'archived = 0 AND (name LIKE ? OR brand LIKE ? OR model LIKE ? OR barcode LIKE ?)'
+            '${cat == null ? '' : ' AND category = ?'}',
+        whereArgs: [raw, raw, like, like, if (cat != null) cat],
         orderBy: 'name');
     if (mounted) setState(() => rows = r);
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('المواد')),
-        floatingActionButton: FloatingActionButton.extended(
-            onPressed: () async {
-              final ok = await showDialog<bool>(
-                  context: context, builder: (_) => const AddDialog());
-              if (ok == true) load();
-            },
-            icon: const Icon(Icons.add),
-            label: const Text('إضافة مادة')),
+        appBar: AppBar(title: Text(widget.pick ? 'اختر المادة' : 'المواد')),
         body: Column(children: [
           Padding(
             padding: const EdgeInsets.all(12),
             child: TextField(
-              decoration: const InputDecoration(
-                  prefixIcon: Icon(Icons.search), hintText: 'بحث عن مادة'),
+              decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'اسم، ماركة، موديل أو باركود'),
               onChanged: (v) {
                 query = v.trim();
                 load();
               },
             ),
           ),
+          SizedBox(
+            height: 48,
+            child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 12), children: [
+              for (final c in [null, ...cats])
+                Padding(
+                  padding: const EdgeInsets.only(left: 8),
+                  child: ChoiceChip(label: Text(c ?? 'الكل'), selected: cat == c, onSelected: (_) {
+                    cat = c;
+                    load();
+                  }),
+                ),
+            ]),
+          ),
           Expanded(
             child: rows.isEmpty
                 ? const Center(child: Text('لا توجد مواد'))
                 : ListView.builder(
-                    padding: const EdgeInsets.only(bottom: 88),
+                    padding: const EdgeInsets.all(8),
                     itemCount: rows.length,
                     itemBuilder: (_, i) {
                       final m = rows[i];
-                      return ListTile(
-                        title: Text(m['name'] as String),
-                        subtitle: Text(
-                            'المخزون: ${qtyText(m['stock'] as int)} ${m['unit']}'),
-                        trailing: Text(money(m['sale_price'] as int)),
+                      return Card(
+                        color: Colors.white,
+                        child: ListTile(
+                          leading: thumb(m['image']),
+                          title: Text(m['name'] as String, style: const TextStyle(fontWeight: FontWeight.bold)),
+                          subtitle: Text('${m['brand']} ${m['model']}\nالمتوفر: ${qtyText(m['stock'] as int)} ${m['unit']}'),
+                          trailing: Text(money(m['sale_price'] as int)),
+                          onTap: () async {
+                            if (widget.pick) {
+                              Navigator.pop(context, m);
+                            } else {
+                              await Navigator.push(context, MaterialPageRoute(builder: (_) => MaterialForm(old: m)));
+                              load();
+                            }
+                          },
+                        ),
                       );
                     }),
           ),
@@ -222,81 +274,149 @@ class _MaterialsPageState extends State<MaterialsPage> {
       );
 }
 
-class AddDialog extends StatefulWidget {
-  const AddDialog({super.key});
+class MaterialForm extends StatefulWidget {
+  const MaterialForm({super.key, this.old});
+  final Map<String, Object?>? old;
   @override
-  State<AddDialog> createState() => _AddDialogState();
+  State<MaterialForm> createState() => _MaterialFormState();
 }
 
-class _AddDialogState extends State<AddDialog> {
-  final name = TextEditingController(),
-      buy = TextEditingController(),
-      price = TextEditingController(),
-      qty = TextEditingController(text: '0');
-  String unit = units.first;
-  String? error;
+class _MaterialFormState extends State<MaterialForm> {
+  final name = TextEditingController(), brand = TextEditingController(), model = TextEditingController(),
+      barcode = TextEditingController(), warranty = TextEditingController(text: '0'),
+      buy = TextEditingController(), price = TextEditingController(), qty = TextEditingController(text: '0');
+  String unit = units.first, cat = cats.first;
+  Uint8List? image;
   bool busy = false;
+  bool get editing => widget.old != null;
 
-  Future<void> save() async {
-    if (busy) return;
-    final n = name.text.trim();
-    final b = parseAmount(buy.text),
-        s = parseAmount(price.text),
-        q = parseQty(qty.text);
-    if (n.isEmpty || b == null || b == 0 || s == null || s == 0 || q == null) {
-      setState(() => error = 'تأكد من الاسم والأسعار (أكبر من صفر) والكمية');
-      return;
-    }
-    busy = true;
+  @override
+  void initState() {
+    super.initState();
+    final m = widget.old;
+    if (m == null) return;
+    name.text = m['name'] as String;
+    brand.text = m['brand'] as String;
+    model.text = m['model'] as String;
+    barcode.text = m['barcode'] as String;
+    warranty.text = '${m['warranty']}';
+    price.text = '${m['sale_price']}';
+    unit = m['unit'] as String;
+    cat = m['category'] as String;
+    image = m['image'] as Uint8List?;
+  }
+
+  Future<void> photo(ImageSource source) async {
     try {
-      await db.insert('materials', {
-        'name': n, 'unit': unit, 'sale_price': s,
-        'cost': b, 'stock': q, 'opening': q
-      });
-      if (mounted) Navigator.pop(context, true);
-    } on DatabaseException catch (e) {
-      busy = false;
-      if (mounted) {
-        setState(() => error =
-            e.isUniqueConstraintError() ? 'المادة موجودة مسبقاً' : 'تعذر الحفظ');
-      }
+      final f = await ImagePicker().pickImage(source: source, maxWidth: 480, maxHeight: 480, imageQuality: 70);
+      if (f == null) return;
+      final bytes = await f.readAsBytes();
+      if (mounted) setState(() => image = bytes);
+    } catch (_) {
+      if (mounted) toast(context, 'تعذر جلب الصورة');
     }
   }
 
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-        title: const Text('مادة جديدة'),
-        content: SingleChildScrollView(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            field(name, 'اسم المادة', number: false),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<String>(
-              value: unit,
-              decoration: const InputDecoration(labelText: 'الوحدة'),
-              items: units
-                  .map((u) => DropdownMenuItem(value: u, child: Text(u)))
-                  .toList(),
-              onChanged: (u) => unit = u!,
-            ),
-            field(buy, 'سعر الشراء (د.ع)'),
-            field(price, 'سعر البيع (د.ع)'),
-            field(qty, 'الكمية الموجودة'),
-            if (error != null)
-              Text(error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error)),
-          ]),
+  Future<void> save({bool again = false}) async {
+    if (busy) return;
+    final n = name.text.trim(), code = latin(barcode.text);
+    final s = parseAmount(price.text), w = int.tryParse(latin(warranty.text));
+    final b = editing ? 0 : parseAmount(buy.text), q = editing ? 0 : parseQty(qty.text);
+    if (n.isEmpty || s == null || s == 0 || w == null || w < 0 || w > 240 || b == null || (!editing && b == 0) || q == null) {
+      return toast(context, 'تأكد من الاسم والأسعار والكمية والضمان');
+    }
+    busy = true;
+    try {
+      if (code.isNotEmpty) {
+        final dup = await db.query('materials',
+            where: 'barcode = ? AND id != ?', whereArgs: [code, widget.old?['id'] ?? 0]);
+        if (dup.isNotEmpty) {
+          busy = false;
+          if (mounted) toast(context, 'الباركود مستعمل لمادة: ${dup.first['name']}');
+          return;
+        }
+      }
+      final data = <String, Object?>{
+        'name': n, 'unit': unit, 'category': cat, 'brand': brand.text.trim(), 'model': model.text.trim(),
+        'barcode': code, 'warranty': w, 'sale_price': s, 'image': image,
+      };
+      if (editing) {
+        await db.update('materials', data, where: 'id = ?', whereArgs: [widget.old!['id']]);
+      } else {
+        await db.insert('materials', {...data, 'cost': b, 'stock': q, 'opening': q});
+      }
+      if (!mounted) return;
+      toast(context, 'تم الحفظ');
+      if (again) {
+        Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const MaterialForm()));
+      } else {
+        Navigator.pop(context);
+      }
+    } on DatabaseException catch (e) {
+      busy = false;
+      if (mounted) toast(context, e.isUniqueConstraintError() ? 'الاسم موجود مسبقاً' : 'تعذر الحفظ');
+    }
+  }
+
+  Widget drop(String label, String value, List<String> items, void Function(String) onPick) => Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: DropdownButtonFormField<String>(
+          value: value,
+          decoration: InputDecoration(labelText: label),
+          items: [for (final x in items) DropdownMenuItem(value: x, child: Text(x))],
+          onChanged: (x) => onPick(x!),
         ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('إلغاء')),
-          FilledButton(onPressed: save, child: const Text('حفظ')),
-        ],
       );
+
+  @override
+  Widget build(BuildContext context) {
+    final b = editing ? widget.old!['cost'] as int : parseAmount(buy.text), s = parseAmount(price.text);
+    return Scaffold(
+      appBar: AppBar(title: Text(editing ? 'تعديل مادة' : 'إضافة مادة')),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            IconButton(onPressed: () => photo(ImageSource.camera), icon: const Icon(Icons.photo_camera)),
+            thumb(image),
+            IconButton(onPressed: () => photo(ImageSource.gallery), icon: const Icon(Icons.photo_library)),
+          ]),
+          field(name, 'اسم المادة (مثلاً: شاشة 43 إنج)', number: false),
+          drop('التصنيف', cat, cats, (x) => cat = x),
+          field(brand, 'الماركة', number: false),
+          field(model, 'الموديل', number: false),
+          field(barcode, 'الباركود (اختياري)', number: false),
+          drop('الوحدة', unit, units, (x) => unit = x),
+          if (!editing) ...[
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: TextField(controller: buy, keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'سعر الشراء (د.ع)'), onChanged: (_) => setState(() {})),
+            ),
+            field(qty, 'الكمية المتوفرة'),
+          ],
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: TextField(controller: price, keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'سعر البيع (د.ع)'), onChanged: (_) => setState(() {})),
+          ),
+          if (b != null && s != null && b > 0)
+            Text('ربح الوحدة: ${money(s - b)}',
+                style: TextStyle(fontWeight: FontWeight.bold, color: s < b ? Colors.red : const Color(0xFF0F7B5F))),
+          field(warranty, 'الضمان بالأشهر (0 = بدون)'),
+          const SizedBox(height: 16),
+          FilledButton(onPressed: () => save(), child: const Text('حفظ')),
+          if (!editing) TextButton(onPressed: () => save(again: true), child: const Text('حفظ وإضافة مادة ثانية')),
+        ]),
+      ),
+    );
+  }
 }
 
 class Line {
-  Line(this.id, this.name, this.unit, this.qty, this.price);
+  Line(this.id, this.name, this.unit, this.qty, this.price, this.cost, this.serial, this.warranty);
+  final int cost, warranty;
+  final String serial;
   final int id, qty, price;
   final String name, unit;
   int get total => lineTotal(qty, price);
@@ -315,15 +435,13 @@ class _InvoicePageState extends State<InvoicePage> {
   bool credit = false, busy = false;
   bool get sale => widget.sale;
   int get total => lines.fold<int>(0, (s, l) => s + l.total);
+  int get profit => total - lines.fold<int>(0, (s, l) => s + lineTotal(l.qty, l.cost));
 
   Future<void> addLine() async {
-    final materials =
-        await db.query('materials', where: 'archived = 0', orderBy: 'name');
-    if (!mounted) return;
-    if (materials.isEmpty) return toast(context, 'أضف مادة أولاً');
-    final line = await showDialog<Line>(
-        context: context,
-        builder: (_) => LineDialog(materials, sale, List.of(lines)));
+    final m = await Navigator.push<Map<String, Object?>>(
+        context, MaterialPageRoute(builder: (_) => const MaterialsPage(pick: true)));
+    if (m == null || !mounted) return;
+    final line = await showDialog<Line>(context: context, builder: (_) => LineDialog(m, sale, List.of(lines)));
     if (line != null && mounted) setState(() => lines.add(line));
   }
 
@@ -356,7 +474,8 @@ class _InvoicePageState extends State<InvoicePage> {
           }
           await t.insert('invoice_lines', {
             'invoice_id': inv, 'material_id': l.id, 'qty': l.qty,
-            'price': l.price, 'cost': cost, 'total': l.total
+            'price': l.price, 'cost': cost, 'total': l.total,
+            'serial': l.serial, 'warranty': sale ? l.warranty : 0
           });
           await t.update('materials', {'stock': newStock, 'cost': cost},
               where: 'id = ?', whereArgs: [l.id]);
@@ -393,7 +512,9 @@ class _InvoicePageState extends State<InvoicePage> {
               child: ListTile(
                 title: Text(l.name),
                 subtitle: Text(
-                    '${qtyText(l.qty)} ${l.unit} × ${money(l.price)}\n${money(l.total)}'),
+                    '${qtyText(l.qty)} ${l.unit} × ${money(l.price)} = ${money(l.total)}'
+                    '${l.serial.isEmpty ? '' : '\nالرقم التسلسلي: ${l.serial}'}'
+                    '${sale && l.warranty > 0 ? '\nالضمان: ${l.warranty} شهر' : ''}'),
                 trailing: IconButton(
                     icon: const Icon(Icons.delete_outline),
                     onPressed: busy
@@ -409,17 +530,18 @@ class _InvoicePageState extends State<InvoicePage> {
         bottomNavigationBar: SafeArea(
           child: Padding(
             padding: const EdgeInsets.all(16),
-            child: FilledButton(
-                onPressed: busy ? null : save,
-                child: Text('حفظ • المجموع ${money(total)}')),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              if (sale && lines.isNotEmpty) Text('الربح المتوقع: ${money(profit)}'),
+              FilledButton(onPressed: busy ? null : save, child: Text('حفظ • المجموع ${money(total)}')),
+            ]),
           ),
         ),
       );
 }
 
 class LineDialog extends StatefulWidget {
-  const LineDialog(this.materials, this.sale, this.current, {super.key});
-  final List<Map<String, Object?>> materials;
+  const LineDialog(this.m, this.sale, this.current, {super.key});
+  final Map<String, Object?> m;
   final bool sale;
   final List<Line> current;
   @override
@@ -427,87 +549,48 @@ class LineDialog extends StatefulWidget {
 }
 
 class _LineDialogState extends State<LineDialog> {
-  final qty = TextEditingController(), price = TextEditingController();
-  Map<String, Object?>? m;
+  final qty = TextEditingController(text: '1'), serial = TextEditingController();
+  late final price = TextEditingController(text: '${widget.m[widget.sale ? 'sale_price' : 'cost']}');
   String? error;
 
-  int get available => (m!['stock'] as int) -
-      widget.current
-          .where((l) => l.id == m!['id'])
-          .fold<int>(0, (s, l) => s + l.qty);
+  int get available => (widget.m['stock'] as int) -
+      widget.current.where((l) => l.id == widget.m['id']).fold<int>(0, (s, l) => s + l.qty);
 
   void add() {
     final q = parseQty(qty.text), v = parseAmount(price.text);
-    String? e;
-    if (m == null) {
-      e = 'اختر المادة';
-    } else if (q == null || q == 0 || v == null || v == 0) {
-      e = 'اكتب كمية وسعراً صحيحين';
+    if (q == null || q == 0 || v == null || v == 0) {
+      setState(() => error = 'اكتب كمية وسعراً صحيحين');
     } else if (widget.sale && q > available) {
-      e = 'المتوفر فقط ${qtyText(available)}';
+      setState(() => error = 'المتوفر فقط ${qtyText(available)}');
+    } else {
+      final m = widget.m;
+      Navigator.pop(context, Line(m['id'] as int, m['name'] as String, m['unit'] as String,
+          q, v, m['cost'] as int, serial.text.trim(), m['warranty'] as int));
     }
-    if (e != null) {
-      setState(() => error = e);
-      return;
-    }
-    Navigator.pop(context,
-        Line(m!['id'] as int, m!['name'] as String, m!['unit'] as String, q!, v!));
   }
 
   @override
   Widget build(BuildContext context) {
-    final t = parseQty(qty.text), v = parseAmount(price.text);
+    final q = parseQty(qty.text), v = parseAmount(price.text);
+    Widget input(TextEditingController c, String label, TextInputType type) => Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: TextField(controller: c, keyboardType: type,
+              decoration: InputDecoration(labelText: label), onChanged: (_) => setState(() {})),
+        );
     return AlertDialog(
-      title: const Text('مادة الفاتورة'),
+      title: Text(widget.m['name'] as String),
       content: SingleChildScrollView(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          DropdownMenu<Map<String, Object?>>(
-            width: 240,
-            label: const Text('ابحث واختر المادة'),
-            enableFilter: true,
-            requestFocusOnTap: true,
-            menuHeight: 220,
-            dropdownMenuEntries: [
-              for (final x in widget.materials)
-                DropdownMenuEntry(value: x, label: x['name'] as String)
-            ],
-            onSelected: (x) => setState(() {
-              m = x;
-              if (x == null) return;
-              price.text =
-                  '${widget.sale ? x['sale_price'] : x['cost']}';
-            }),
-          ),
-          if (m != null)
-            Text('المخزون: ${qtyText(available)} ${m!['unit']}'),
-          Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: TextField(
-                    controller: qty,
-                    keyboardType:
-                        const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(labelText: 'الكمية'),
-                    onChanged: (_) => setState(() {})),
-              ),
-          Padding(
-            padding: const EdgeInsets.only(top: 12),
-            child: TextField(
-                controller: price,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'سعر الوحدة (د.ع)'),
-                onChanged: (_) => setState(() {})),
-          ),
-          if (t != null && v != null)
-            Text('الإجمالي: ${money(lineTotal(t, v))}'),
-          if (error != null)
-            Text(error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          Text('المتوفر: ${qtyText(available)} ${widget.m['unit']}'),
+          input(qty, 'الكمية', const TextInputType.numberWithOptions(decimal: true)),
+          input(price, 'سعر الوحدة (د.ع)', TextInputType.number),
+          input(serial, 'الرقم التسلسلي (اختياري)', TextInputType.text),
+          if (q != null && v != null) Text('الإجمالي: ${money(lineTotal(q, v))}'),
+          if (error != null) Text(error!, style: const TextStyle(color: Colors.red)),
         ]),
       ),
       actions: [
-        TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('إلغاء')),
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('إلغاء')),
         FilledButton(onPressed: add, child: const Text('إضافة')),
       ],
     );
