@@ -15,7 +15,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   db = await openDatabase(
     p.join(await getDatabasesPath(), 'mawad.db'),
-    version: 3,
+    version: 4,
     onConfigure: (d) => d.execute('PRAGMA foreign_keys = ON'),
     onCreate: (d, _) async {
       await d.execute('''
@@ -27,10 +27,12 @@ Future<void> main() async {
           archived INTEGER NOT NULL DEFAULT 0)''');
       await upgrade(d);
       await upgrade3(d);
+      await upgrade4(d);
     },
     onUpgrade: (d, old, _) async {
       if (old < 2) await upgrade(d);
       if (old < 3) await upgrade3(d);
+      if (old < 4) await upgrade4(d);
     },
   );
   runApp(const App());
@@ -75,6 +77,27 @@ Future<void> upgrade3(Database d) async {
     await d.execute('ALTER TABLE $c');
   }
 }
+
+/// الإصدار 4: جدول التسديدات
+Future<void> upgrade4(Database d) => d.execute('''
+  CREATE TABLE payments(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    type TEXT NOT NULL CHECK(type IN ('sale','purchase')),
+    party TEXT NOT NULL,
+    amount INTEGER NOT NULL CHECK(amount > 0),
+    date TEXT NOT NULL)''');
+
+const balancesSql = '''SELECT party, SUM(amount) AS bal FROM (
+  SELECT party, total AS amount FROM invoices WHERE credit = 1 AND type = ?
+  UNION ALL SELECT party, -amount FROM payments WHERE type = ?
+) GROUP BY party ORDER BY bal DESC''';
+
+const ledgerSql = '''SELECT date, total AS amount, (
+    SELECT group_concat(m.name, '، ') FROM invoice_lines l
+    JOIN materials m ON m.id = l.material_id WHERE l.invoice_id = i.id) AS info
+  FROM invoices i WHERE credit = 1 AND type = ? AND party = ?
+  UNION ALL SELECT date, -amount, 'تسديد' FROM payments WHERE type = ? AND party = ?
+  ORDER BY date DESC''';
 
 class App extends StatelessWidget {
   const App({super.key});
@@ -176,6 +199,7 @@ class HomePage extends StatelessWidget {
             tile(Icons.local_shipping, 'شراء جديد', const Color(0xFF1F5C99), const InvoicePage(sale: false)),
             tile(Icons.add_box, 'إضافة مادة', const Color(0xFFB7791F), const MaterialForm()),
             tile(Icons.inventory_2, 'المواد', navy, const MaterialsPage()),
+            tile(Icons.account_balance_wallet, 'الديون', const Color(0xFF9B2C2C), const DebtsPage()),
           ]),
     );
   }
@@ -256,7 +280,7 @@ class _MaterialsPageState extends State<MaterialsPage> {
                         child: ListTile(
                           leading: thumb(m['image']),
                           title: Text(m['name'] as String, style: const TextStyle(fontWeight: FontWeight.bold)),
-                          subtitle: Text('${m['brand']} ${m['model']}\nالمتوفر: ${qtyText(m['stock'] as int)} ${m['unit']}'),
+                          subtitle: Text('${m['brand']} ${m['model']}\n${m['stock'] == 0 ? 'نفذت من المخزن' : 'المتوفر: ${qtyText(m['stock'] as int)} ${m['unit']}'}'),
                           trailing: Text(money(m['sale_price'] as int)),
                           onTap: () async {
                             if (widget.pick) {
@@ -595,4 +619,146 @@ class _LineDialogState extends State<LineDialog> {
       ],
     );
   }
+}
+
+class DebtsPage extends StatefulWidget {
+  const DebtsPage({super.key});
+  @override
+  State<DebtsPage> createState() => _DebtsPageState();
+}
+
+class _DebtsPageState extends State<DebtsPage> {
+  String type = 'sale';
+  List<Map<String, Object?>> rows = [];
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load() async {
+    final r = await db.rawQuery(balancesSql, [type, type]);
+    if (mounted) setState(() => rows = r);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sum = rows.fold<int>(0, (s, r) => s + (r['bal'] as int));
+    return Scaffold(
+      appBar: AppBar(title: const Text('الديون')),
+      body: Column(children: [
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'sale', label: Text('أطلب الزبائن')),
+              ButtonSegment(value: 'purchase', label: Text('مطلوب للمجهزين')),
+            ],
+            selected: {type},
+            onSelectionChanged: (v) {
+              type = v.first;
+              rows = [];
+              load();
+            },
+          ),
+        ),
+        Text('المجموع: ${money(sum)}', style: Theme.of(context).textTheme.titleLarge),
+        Expanded(
+          child: rows.isEmpty
+              ? const Center(child: Text('لا توجد ديون'))
+              : ListView(children: [
+                  for (final r in rows)
+                    Card(
+                      color: Colors.white,
+                      child: ListTile(
+                        leading: const Icon(Icons.person),
+                        title: Text(r['party'] as String),
+                        trailing: Text(r['bal'] == 0 ? 'مسدد' : money(r['bal'] as int)),
+                        onTap: () async {
+                          await Navigator.push(context,
+                              MaterialPageRoute(builder: (_) => LedgerPage(type, r['party'] as String)));
+                          load();
+                        },
+                      ),
+                    ),
+                ]),
+        ),
+      ]),
+    );
+  }
+}
+
+class LedgerPage extends StatefulWidget {
+  const LedgerPage(this.type, this.party, {super.key});
+  final String type, party;
+  @override
+  State<LedgerPage> createState() => _LedgerPageState();
+}
+
+class _LedgerPageState extends State<LedgerPage> {
+  List<Map<String, Object?>> rows = [];
+  int get balance => rows.fold<int>(0, (s, r) => s + (r['amount'] as int));
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load() async {
+    final r = await db.rawQuery(ledgerSql, [widget.type, widget.party, widget.type, widget.party]);
+    if (mounted) setState(() => rows = r);
+  }
+
+  Future<void> pay() async {
+    final amount = TextEditingController(text: '$balance');
+    final v = await showDialog<int>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('تسديد'),
+        content: field(amount, 'المبلغ (د.ع)'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c), child: const Text('إلغاء')),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, parseAmount(amount.text) ?? 0),
+              child: const Text('حفظ')),
+        ],
+      ),
+    );
+    if (v == null || !mounted) return;
+    if (v <= 0 || v > balance) return toast(context, 'المبلغ لازم يكون بين 1 و ${money(balance)}');
+    await db.insert('payments', {
+      'type': widget.type, 'party': widget.party, 'amount': v,
+      'date': DateTime.now().toIso8601String(),
+    });
+    await load();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: Text(widget.party)),
+        body: ListView(padding: const EdgeInsets.all(12), children: [
+          Text('الباقي: ${money(balance)}', style: Theme.of(context).textTheme.headlineSmall),
+          for (final r in rows)
+            Card(
+              color: Colors.white,
+              child: ListTile(
+                title: Text('${r['info']}'),
+                subtitle: Text((r['date'] as String).substring(0, 10)),
+                trailing: Text(
+                    (r['amount'] as int) > 0
+                        ? 'دين ${money(r['amount'] as int)}'
+                        : 'دفع ${money(-(r['amount'] as int))}',
+                    style: TextStyle(color: (r['amount'] as int) > 0 ? Colors.red : Colors.green)),
+              ),
+            ),
+        ]),
+        bottomNavigationBar: balance > 0
+            ? SafeArea(
+                child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: FilledButton(onPressed: pay, child: const Text('تسديد مبلغ'))))
+            : null,
+      );
 }
