@@ -16,3 +16,9 @@ dependencies:
 
 flutter:
   uses-material-design: true
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  # أقل من 2.4 حتى لا تدخل build hooks الخاصة بـ sqlite3 3.x على البناء
+  sqflite_common_ffi: ">=2.3.7 <2.4.0"
