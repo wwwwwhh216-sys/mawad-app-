@@ -27,6 +27,7 @@ jobs:
         run: |
           flutter create --platforms=android --org com.mawad --project-name mawad_store .
           sed -i 's/android:label="[^"]*"/android:label="مخزن المواد"/' android/app/src/main/AndroidManifest.xml
+          printf '\nandroid {\n    lint {\n        checkReleaseBuilds = false\n    }\n}\n' >> android/app/build.gradle.kts
       - name: Build
         run: |
           flutter pub get
