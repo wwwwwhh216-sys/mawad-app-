@@ -7,16 +7,23 @@ jobs:
   key:
     runs-on: ubuntu-latest
     steps:
-      - name: Generate
+      - name: Create key and save secrets
         env:
-          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          OLD: ${{ secrets.APP_KEYSTORE_B64 }}
+          GH_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
         run: |
-          if [ -z "$KS_PASS" ]; then echo "::error::KEYSTORE_PASSWORD is empty or missing"; exit 1; fi
-          if [ ${#KS_PASS} -lt 6 ]; then echo "::error::KEYSTORE_PASSWORD is shorter than 6 characters"; exit 1; fi
-          keytool -genkeypair -keystore signing.jks -storepass:env KS_PASS -alias mawad -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Mawad"
-          base64 -w0 signing.jks > keystore.txt
+          if [ -n "$OLD" ]; then echo "::error::Key already exists. Not replacing it"; exit 1; fi
+          if [ -z "$GH_TOKEN" ]; then echo "::error::GH_SECRETS_TOKEN is missing"; exit 1; fi
+          export KS_PASS=$(openssl rand -hex 16)
+          echo "::add-mask::$KS_PASS"
+          mkdir backup
+          keytool -genkeypair -keystore backup/app.jks -storepass:env KS_PASS -alias app -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=App"
+          printf '%s' "$KS_PASS" > backup/password.txt
+          printf '%s' "$KS_PASS" | gh secret set APP_KEY_PASSWORD --repo "$GITHUB_REPOSITORY"
+          base64 -w0 backup/app.jks | gh secret set APP_KEYSTORE_B64 --repo "$GITHUB_REPOSITORY"
       - uses: actions/upload-artifact@v7
         with:
-          name: keystore
-          path: keystore.txt
+          name: key-backup
+          path: backup
+          if-no-files-found: error
           retention-days: 1
