@@ -12,6 +12,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Check key before building
+        env:
+          KS_B64: ${{ secrets.APP_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.APP_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ]; then echo "::error::Secrets are missing. Run Create key"; exit 1; fi
+          printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/app.jks"
+          keytool -list -keystore "$RUNNER_TEMP/app.jks" -storepass:env KS_PASS -alias app
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -25,17 +33,12 @@ jobs:
           flutter build apk --release --build-number=${{ github.run_number }}
       - name: Sign
         env:
-          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          KS_PASS: ${{ secrets.APP_KEY_PASSWORD }}
         run: |
-          test -n "$KS_B64" && test -n "$KS_PASS"
-          KS="$RUNNER_TEMP/signing.jks"
-          printf '%s' "$KS_B64" | base64 -d > "$KS"
           TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
-          $TOOLS/apksigner sign --ks "$KS" --ks-pass env:KS_PASS \
+          $TOOLS/apksigner sign --ks "$RUNNER_TEMP/app.jks" --ks-key-alias app --ks-pass env:KS_PASS \
             --out mawad.apk build/app/outputs/flutter-apk/app-release.apk
           $TOOLS/apksigner verify mawad.apk
-          rm "$KS"
       - uses: actions/upload-artifact@v7
         with:
           name: mawad-apk
