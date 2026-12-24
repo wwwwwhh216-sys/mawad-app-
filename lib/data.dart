@@ -1,7 +1,7 @@
 /// منطق قاعدة البيانات والحسابات (بدون واجهات) حتى يمكن اختباره
 import 'package:sqflite/sqflite.dart';
 
-const dbVersion = 6;
+const dbVersion = 7;
 const maxMoney = 1000000000, maxQty = 1000000000; // الكمية بأجزاء الألف
 const defaultUnits = ['قطعة', 'متر', 'لفة', 'كيس', 'طن', 'متر مكعب'];
 const defaultCats = ['شاشات وتلفزيونات', 'سخانات', 'مراوح ومبردات', 'خلاطات', 'أجهزة منزلية', 'وايرات وكهربائيات', 'أخرى'];
@@ -71,6 +71,7 @@ Future<void> migrateDb(Database d, int old, int version) async {
   if (old < 4) await upgrade4(d);
   if (old < 5) await upgrade5(d);
   if (old < 6) await upgrade6(d);
+  if (old < 7 && version >= 7) await upgrade7(d);
 }
 
 Future<void> upgrade2(Database d) async {
@@ -193,6 +194,85 @@ Future<void> upgrade6(Database d) async {
   }
 }
 
+/// الإصدار 7: معرّف ثابت لكل عميل/مجهز، واسم المادة كما كان وقت الفاتورة. إضافة فقط.
+const v7Sql = [
+  "CREATE TABLE customers(id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, name TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '', UNIQUE(type, name))",
+  "ALTER TABLE invoices ADD COLUMN party_id INTEGER",
+  "ALTER TABLE payments ADD COLUMN party_id INTEGER",
+  "ALTER TABLE installments ADD COLUMN party_id INTEGER",
+  "ALTER TABLE invoice_lines ADD COLUMN name TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE invoice_lines ADD COLUMN unit TEXT NOT NULL DEFAULT ''",
+  "CREATE INDEX invoices_party ON invoices(party_id)",
+  "CREATE INDEX payments_party ON payments(party_id)",
+  "CREATE INDEX lines_invoice ON invoice_lines(invoice_id)",
+];
+
+const v7Backfill = [
+  '''INSERT OR IGNORE INTO customers(type, name)
+     SELECT type, party FROM invoices WHERE party != ''
+     UNION SELECT type, party FROM payments WHERE party != ''
+     UNION SELECT 'sale', party FROM installments WHERE party != '' ''',
+  "UPDATE customers SET phone = IFNULL((SELECT phone FROM parties p WHERE p.name = customers.name), '')",
+  'UPDATE invoices SET party_id = (SELECT id FROM customers c WHERE c.type = invoices.type AND c.name = invoices.party)',
+  'UPDATE payments SET party_id = (SELECT id FROM customers c WHERE c.type = payments.type AND c.name = payments.party)',
+  "UPDATE installments SET party_id = (SELECT id FROM customers c WHERE c.type = 'sale' AND c.name = installments.party)",
+  '''UPDATE invoice_lines SET
+     name = IFNULL((SELECT CASE WHEN m.archived = 1 AND instr(m.name, ' (محذوفة ') > 0
+              THEN substr(m.name, 1, instr(m.name, ' (محذوفة ') - 1) ELSE m.name END
+            FROM materials m WHERE m.id = invoice_lines.material_id), ''),
+     unit = IFNULL((SELECT unit FROM materials m WHERE m.id = invoice_lines.material_id), '')''',
+];
+
+Future<void> upgrade7(Database d) async {
+  // نسخة تجريبية أولى من الإصدار 6 لم يكن فيها عمود الكلفة بسجل الحركات
+  final columns = await d.rawQuery('PRAGMA table_info(movements)');
+  if (!columns.any((c) => c['name'] == 'cost')) {
+    await d.execute('ALTER TABLE movements ADD COLUMN cost INTEGER');
+    for (final m in await d.query('materials', columns: ['id', 'stock', 'cost'])) {
+      await _move(d, m['id'] as int, 'base', m['stock'] as int, m['stock'] as int, cost: m['cost'] as int);
+    }
+  }
+  for (final q in [...v7Sql, ...v7Backfill]) {
+    await d.execute(q);
+  }
+}
+
+// ---------------- العملاء والديون ----------------
+/// يرجع معرّف العميل وينشئه عند الحاجة
+Future<int?> customerId(DatabaseExecutor t, String type, String name, [String phone = '']) async {
+  if (name.isEmpty) return null;
+  final found = await t.query('customers', where: 'type = ? AND name = ?', whereArgs: [type, name]);
+  final id = found.isEmpty ? await t.insert('customers', {'type': type, 'name': name}) : found.first['id'] as int;
+  if (phone.trim().isNotEmpty) {
+    await t.update('customers', {'phone': latin(phone)}, where: 'id = ?', whereArgs: [id]);
+  }
+  return id;
+}
+
+/// الاسم الجديد يظهر بالديون والأقساط، والفواتير القديمة تحتفظ بالاسم وقتها
+Future<void> editCustomer(Database db, int id, String name, String phone) =>
+    db.update('customers', {'name': name, 'phone': latin(phone)}, where: 'id = ?', whereArgs: [id]);
+
+Future<void> addDebt(Database db, String name, String phone, int amount, String note) => db.transaction((t) async {
+      final id = await customerId(t, 'sale', name, phone);
+      await t.insert('invoices',
+          {'type': 'sale', 'party': name, 'party_id': id, 'credit': 1, 'total': amount, 'note': note, 'date': now()});
+    });
+
+/// يلغى التسديد دون حذفه من القاعدة، وترجع أقساطه غير مدفوعة
+Future<void> removePayment(Database db, int id) => db.transaction((t) async {
+      await t.update('installments', {'payment_id': null}, where: 'payment_id = ?', whereArgs: [id]);
+      await t.update('payments', {'cancelled': 1}, where: 'id = ?', whereArgs: [id]);
+    });
+
+Future<bool> deleteEntry(Database db, String table, String column, String name) => db.transaction((t) async {
+      final used = await t.query('materials', columns: ['id'], where: '$column = ?', whereArgs: [name], limit: 1);
+      final all = await t.query(table);
+      if (used.isNotEmpty || all.length <= 1) return false;
+      await t.delete(table, where: 'name = ?', whereArgs: [name]);
+      return true;
+    });
+
 Future<void> _move(DatabaseExecutor t, int material, String kind, int before, int after, {int? invoiceId, int? cost, String? date}) =>
     t.insert('movements', {
       'material_id': material, 'kind': kind, 'qty_before': before, 'qty_after': after,
@@ -246,11 +326,6 @@ class StockError implements Exception {
   final String material;
 }
 
-Future<void> savePhone(DatabaseExecutor t, String name, String phone) async {
-  if (name.isEmpty || phone.trim().isEmpty) return;
-  await t.insert('parties', {'name': name, 'phone': latin(phone)}, conflictAlgorithm: ConflictAlgorithm.replace);
-}
-
 Future<int> saveInvoice(Database db,
     {required bool sale, required List<Line> lines, String party = '', String phone = '', String note = '', bool credit = false, int down = 0}) {
   final total = lines.fold<int>(0, (s, l) => s + l.total);
@@ -259,9 +334,10 @@ Future<int> saveInvoice(Database db,
   if (down < 0 || (down > 0 && (!credit || down >= total))) throw ArgumentError('down');
   final type = sale ? 'sale' : 'purchase';
   return db.transaction((t) async {
-    final inv = await t.insert('invoices',
-        {'type': type, 'party': party, 'note': note, 'credit': credit ? 1 : 0, 'total': total, 'date': now()});
-    await savePhone(t, party, phone);
+    final pid = await customerId(t, type, party, phone);
+    final inv = await t.insert('invoices', {
+      'type': type, 'party': party, 'party_id': pid, 'note': note, 'credit': credit ? 1 : 0, 'total': total, 'date': now(),
+    });
     for (final l in lines) {
       final m = await materialById(t, l.id);
       final stock = m['stock'] as int, oldCost = m['cost'] as int;
@@ -270,7 +346,7 @@ Future<int> saveInvoice(Database db,
       // متوسط الكلفة المرجح يتغير بالشراء فقط
       final cost = sale ? oldCost : _average(stock, oldCost, l.qty, l.price);
       await t.insert('invoice_lines', {
-        'invoice_id': inv, 'material_id': l.id, 'qty': l.qty, 'price': l.price, 'cost': cost, 'total': l.total,
+        'invoice_id': inv, 'material_id': l.id, 'name': m['name'], 'unit': m['unit'], 'qty': l.qty, 'price': l.price, 'cost': cost, 'total': l.total,
         'serial': l.serial, 'warranty': sale ? l.warranty : 0,
       });
       await t.update('materials', {'stock': newStock, 'cost': cost, if (!sale) 'last_buy': l.price},
@@ -279,7 +355,7 @@ Future<int> saveInvoice(Database db,
     }
     // الدفعة المقدمة تخص هذه الفاتورة ولا تطفي أقساط دين سابق
     if (down > 0) {
-      await t.insert('payments', {'type': type, 'party': party, 'amount': down, 'date': now(), 'invoice_id': inv});
+      await t.insert('payments', {'type': type, 'party': party, 'party_id': pid, 'amount': down, 'date': now(), 'invoice_id': inv});
     }
     return inv;
   });
@@ -426,13 +502,13 @@ Future<void> cancelInvoice(Database db, int id) => db.transaction((t) async {
       }
       await t.update('invoices', {'cancelled': 1}, where: 'id = ?', whereArgs: [id]);
       await t.update('payments', {'cancelled': 1}, where: 'invoice_id = ?', whereArgs: [id]);
-      if (sale && inv['credit'] == 1) await _trimInstallments(t, inv['party'] as String);
+      if (sale && inv['credit'] == 1) await _trimInstallments(t, inv['party_id'] as int);
     });
 
 /// حتى لا تبقى أقساط أكبر من الدين بعد الإلغاء (الأبعد موعداً أولاً)
-Future<void> _trimInstallments(DatabaseExecutor t, String party) async {
-  final balance = sum(await t.rawQuery(ledgerSql, ['sale', party, 'sale', party]), 'amount');
-  final due = await t.query('installments', where: 'party = ? AND payment_id IS NULL', whereArgs: [party], orderBy: 'due DESC, id DESC');
+Future<void> _trimInstallments(DatabaseExecutor t, int party) async {
+  final balance = sum(await t.rawQuery(ledgerSql, [party, party]), 'amount');
+  final due = await t.query('installments', where: 'party_id = ? AND payment_id IS NULL', whereArgs: [party], orderBy: 'due DESC, id DESC');
   var excess = sum(due, 'amount') - (balance < 0 ? 0 : balance);
   for (final x in due) {
     if (excess <= 0) break;
@@ -447,13 +523,15 @@ Future<void> _trimInstallments(DatabaseExecutor t, String party) async {
 }
 
 /// يسجل التسديد ويطفي أقساط الزبون بنفس المبلغ (الأقدم أولاً)
-Future<void> addPayment(Database db, String type, String party, int amount, [int? first]) =>
+Future<void> addPayment(Database db, int party, int amount, [int? first]) =>
     db.transaction((t) async {
-      final id = await t.insert('payments', {'type': type, 'party': party, 'amount': amount, 'date': now()});
+      final c = (await t.query('customers', where: 'id = ?', whereArgs: [party])).single;
+      final type = c['type'] as String, name = c['name'] as String;
+      final id = await t.insert('payments', {'type': type, 'party': name, 'party_id': party, 'amount': amount, 'date': now()});
       if (type != 'sale') return;
       var left = amount;
       final due = await t.query('installments',
-          where: 'party = ? AND payment_id IS NULL', whereArgs: [party], orderBy: 'id != ${first ?? -1}, due, id');
+          where: 'party_id = ? AND payment_id IS NULL', whereArgs: [party], orderBy: 'id != ${first ?? -1}, due, id');
       for (final x in due) {
         if (left <= 0) break;
         final a = x['amount'] as int;
@@ -462,32 +540,30 @@ Future<void> addPayment(Database db, String type, String party, int amount, [int
           left -= a;
         } else {
           await t.update('installments', {'amount': a - left}, where: 'id = ?', whereArgs: [x['id']]);
-          await t.insert('installments', {'party': party, 'amount': left, 'due': x['due'], 'payment_id': id});
+          await t.insert('installments', {'party': name, 'party_id': party, 'amount': left, 'due': x['due'], 'payment_id': id});
           left = 0;
         }
       }
     });
 
 // ---------------- الاستعلامات ----------------
-const balancesSql = '''SELECT party, SUM(amount) AS bal FROM (
-  SELECT party, total AS amount FROM invoices WHERE credit = 1 AND cancelled = 0 AND type = ?
-  UNION ALL SELECT party, -amount FROM payments WHERE cancelled = 0 AND type = ?
-) GROUP BY party ORDER BY bal DESC''';
+const balancesSql = '''SELECT c.id AS party_id, c.name AS party, SUM(x.amount) AS bal FROM (
+  SELECT party_id, total AS amount FROM invoices WHERE credit = 1 AND cancelled = 0 AND type = ?
+  UNION ALL SELECT party_id, -amount FROM payments WHERE cancelled = 0 AND type = ?
+) x JOIN customers c ON c.id = x.party_id GROUP BY c.id ORDER BY bal DESC''';
 
 const ledgerSql = '''SELECT date, total AS amount, COALESCE((
-    SELECT group_concat(m.name, '، ') FROM invoice_lines l
-    JOIN materials m ON m.id = l.material_id WHERE l.invoice_id = i.id), 'دين')
+    SELECT group_concat(l.name, '، ') FROM invoice_lines l WHERE l.invoice_id = i.id), 'دين')
     || CASE WHEN note = '' THEN '' ELSE ' - ' || note END AS info
-  FROM invoices i WHERE credit = 1 AND cancelled = 0 AND type = ? AND party = ?
+  FROM invoices i WHERE credit = 1 AND cancelled = 0 AND party_id = ?
   UNION ALL SELECT date, -amount, CASE WHEN invoice_id IS NULL THEN 'تسديد' ELSE 'دفعة مقدمة' END
-  FROM payments WHERE cancelled = 0 AND type = ? AND party = ?
+  FROM payments WHERE cancelled = 0 AND party_id = ?
   ORDER BY date DESC''';
 
 const daySql = '''SELECT i.id, i.party, i.credit, i.total, i.date,
-    group_concat(m.name, '، ') AS info,
+    group_concat(l.name, '، ') AS info,
     SUM(l.total - (l.qty * l.cost + 500) / 1000) AS profit
   FROM invoices i JOIN invoice_lines l ON l.invoice_id = i.id
-  JOIN materials m ON m.id = l.material_id
   WHERE i.cancelled = 0 AND i.type = ? AND substr(i.date, 1, ?) = ?
   GROUP BY i.id ORDER BY i.date DESC''';
 
@@ -501,3 +577,45 @@ const materialProfitSql = '''SELECT m.name AS k, SUM(l.total) AS total,
   FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
   JOIN materials m ON m.id = l.material_id
   WHERE i.cancelled = 0 AND i.type = 'sale' GROUP BY m.id ORDER BY profit DESC''';
+
+// ---------------- التقارير (بين تاريخين yyyy-MM-dd) ----------------
+/// فواتير فيها مواد فقط، فالدين المسجل يدوياً لا يعتبر مبيعاً
+const reportInvoicesSql = '''SELECT IFNULL(SUM(total), 0) AS total,
+    IFNULL(SUM(CASE WHEN credit = 1 THEN total ELSE 0 END), 0) AS credit, COUNT(*) AS n
+  FROM invoices i WHERE cancelled = 0 AND type = ? AND substr(date, 1, 10) BETWEEN ? AND ?
+    AND EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id)''';
+
+/// الربح من بنود البيع فقط، فلا يُحتسب التسديد مرة ثانية
+const reportProfitSql = '''SELECT IFNULL(SUM(l.total - (l.qty * l.cost + 500) / 1000), 0) AS profit
+  FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
+  WHERE i.cancelled = 0 AND i.type = 'sale' AND substr(i.date, 1, 10) BETWEEN ? AND ?''';
+
+const reportPaymentsSql = '''SELECT IFNULL(SUM(amount), 0) AS total FROM payments
+  WHERE cancelled = 0 AND type = ? AND substr(date, 1, 10) BETWEEN ? AND ?''';
+
+const reportTopSql = '''SELECT m.name AS name, m.unit AS unit, SUM(l.qty) AS qty, SUM(l.total) AS total,
+    SUM(l.total - (l.qty * l.cost + 500) / 1000) AS profit
+  FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id JOIN materials m ON m.id = l.material_id
+  WHERE i.cancelled = 0 AND i.type = 'sale' AND substr(i.date, 1, 10) BETWEEN ? AND ?
+  GROUP BY m.id ORDER BY total DESC LIMIT 20''';
+
+class Report {
+  Report(this.sales, this.salesCredit, this.salesCount, this.purchases, this.purchasesCredit, this.purchasesCount,
+      this.profit, this.received, this.paid, this.top);
+  final int sales, salesCredit, salesCount, purchases, purchasesCredit, purchasesCount, profit, received, paid;
+  final List<Map<String, Object?>> top;
+}
+
+Future<Report> report(Database db, String from, String to) async {
+  Future<Map<String, Object?>> one(String sql, List<Object?> args) async => (await db.rawQuery(sql, args)).first;
+  final s = await one(reportInvoicesSql, ['sale', from, to]);
+  final p = await one(reportInvoicesSql, ['purchase', from, to]);
+  return Report(
+    s['total'] as int, s['credit'] as int, s['n'] as int,
+    p['total'] as int, p['credit'] as int, p['n'] as int,
+    (await one(reportProfitSql, [from, to]))['profit'] as int,
+    (await one(reportPaymentsSql, ['sale', from, to]))['total'] as int,
+    (await one(reportPaymentsSql, ['purchase', from, to]))['total'] as int,
+    await db.rawQuery(reportTopSql, [from, to]),
+  );
+}
