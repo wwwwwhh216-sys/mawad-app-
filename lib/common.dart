@@ -2,7 +2,8 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 
-late final Database db;
+late Database db;
+late String dbPath;
 const navy = Color(0xFF10263F), gold = Color(0xFFD99A2B);
 const green = Color(0xFF0F7B5F), blue = Color(0xFF1F5C99), amber = Color(0xFFB7791F), red = Color(0xFF9B2C2C);
 
