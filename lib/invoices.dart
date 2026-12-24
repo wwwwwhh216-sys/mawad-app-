@@ -4,8 +4,10 @@ import 'data.dart';
 import 'inventory.dart';
 
 class InvoicePage extends StatefulWidget {
-  const InvoicePage({super.key, required this.sale});
+  const InvoicePage({super.key, required this.sale, this.material});
   final bool sale;
+  /// مادة محددة مسبقاً من صفحتها
+  final Map<String, Object?>? material;
   @override
   State<InvoicePage> createState() => _InvoicePageState();
 }
@@ -25,12 +27,13 @@ class _InvoicePageState extends State<InvoicePage> {
   void initState() {
     super.initState();
     loadNames();
+    final m = widget.material;
+    if (m != null) WidgetsBinding.instance.addPostFrameCallback((_) => lineFor(m));
   }
 
   Future<void> loadNames() async {
-    final r = await db.rawQuery(
-        "SELECT DISTINCT party FROM invoices WHERE type = ? AND party != '' ORDER BY party", [sale ? 'sale' : 'purchase']);
-    if (mounted) setState(() => names = [for (final x in r) x['party'] as String]);
+    final r = await db.query('customers', where: 'type = ?', whereArgs: [sale ? 'sale' : 'purchase'], orderBy: 'name');
+    if (mounted) setState(() => names = [for (final x in r) x['name'] as String]);
   }
 
   /// أسماء سابقة تشبه المكتوب، حتى لا ينقسم دين الشخص على اسمين
@@ -43,6 +46,11 @@ class _InvoicePageState extends State<InvoicePage> {
   Future<void> addLine() async {
     final m = await open<Map<String, Object?>>(context, MaterialsPage(pick: true, purchase: !sale));
     if (m == null || !mounted) return;
+    await lineFor(m);
+  }
+
+  Future<void> lineFor(Map<String, Object?> m) async {
+    if (!mounted) return;
     final line = await showDialog<Line>(context: context, builder: (_) => LineDialog(m, sale, List.of(lines)));
     if (line != null && mounted) setState(() => lines.add(line));
   }
@@ -201,8 +209,8 @@ class _InvoicesPageState extends State<InvoicesPage> {
 
   Future<void> load() async {
     final t = type;
-    final r = await db.rawQuery('''SELECT i.id, i.party, i.total, i.date, i.cancelled, group_concat(m.name, '، ') AS info
-        FROM invoices i JOIN invoice_lines l ON l.invoice_id = i.id JOIN materials m ON m.id = l.material_id
+    final r = await db.rawQuery('''SELECT i.id, i.party, i.total, i.date, i.cancelled, group_concat(l.name, '، ') AS info
+        FROM invoices i JOIN invoice_lines l ON l.invoice_id = i.id
         WHERE i.type = ? GROUP BY i.id ORDER BY i.id DESC''', [t]);
     if (mounted && t == type) setState(() => rows = r);
   }
@@ -251,9 +259,7 @@ class _InvoiceViewState extends State<InvoiceView> {
 
   Future<void> load() async {
     final i = await db.query('invoices', where: 'id = ?', whereArgs: [widget.id]);
-    final l = await db.rawQuery(
-        'SELECT l.*, m.name, m.unit FROM invoice_lines l JOIN materials m ON m.id = l.material_id WHERE l.invoice_id = ?',
-        [widget.id]);
+    final l = await db.query('invoice_lines', where: 'invoice_id = ?', whereArgs: [widget.id]);
     if (mounted) {
       setState(() {
         inv = i.single;
