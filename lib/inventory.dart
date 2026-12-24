@@ -14,8 +14,8 @@ int costValue(Map<String, Object?> m) => lineTotal(m['stock'] as int, m['cost'] 
 
 /// صفحة المخزون، وتستعمل أيضاً لاختيار مادة للفاتورة (pick)
 class MaterialsPage extends StatefulWidget {
-  const MaterialsPage({super.key, this.pick = false, this.purchase = false});
-  final bool pick, purchase;
+  const MaterialsPage({super.key, this.pick = false, this.purchase = false, this.lowOnly = false});
+  final bool pick, purchase, lowOnly;
   @override
   State<MaterialsPage> createState() => _MaterialsPageState();
 }
@@ -25,7 +25,8 @@ class _MaterialsPageState extends State<MaterialsPage> {
   List<String> cats = [];
   String query = '', sort = 'name';
   String? cat;
-  bool lowOnly = false;
+  late bool lowOnly = widget.lowOnly;
+  bool outOnly = false;
 
   @override
   void initState() {
@@ -50,6 +51,7 @@ class _MaterialsPageState extends State<MaterialsPage> {
         .where((m) =>
             (cat == null || m['category'] == cat) &&
             (!lowOnly || isLow(m)) &&
+            (!outOnly || m['stock'] == 0) &&
             (q.isEmpty || norm('${m['name']} ${m['specs']} ${m['barcode']}').contains(q)))
         .toList();
     int n(Map<String, Object?> m, String k) => m[k] as int;
@@ -82,8 +84,9 @@ class _MaterialsPageState extends State<MaterialsPage> {
         const SizedBox(height: 8),
         Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
           Text('${all.length} مادة', style: const TextStyle(color: Colors.white)),
+          FilterChip(label: const Text('نافدة'), selected: outOnly, onSelected: (v) => setState(() => outOnly = v)),
           FilterChip(
-              label: Text('كمية منخفضة ($low)'),
+              label: Text('منخفضة ($low)'),
               selected: lowOnly,
               onSelected: (v) => setState(() => lowOnly = v)),
         ]),
@@ -248,6 +251,11 @@ class _MaterialDetailPageState extends State<MaterialDetailPage> {
     load();
   }
 
+  Future<void> trade(bool sale) async {
+    await open(context, InvoicePage(sale: sale, material: m));
+    load();
+  }
+
   Future<void> remove() async {
     if (!await confirm(context, 'حذف المادة؟ سجل عملياتها يبقى')) return;
     // إخفاء بدل الحذف حتى تبقى الفواتير والأرباح صحيحة
@@ -302,6 +310,8 @@ class _MaterialDetailPageState extends State<MaterialDetailPage> {
           ),
         ),
         Wrap(spacing: 8, children: [
+          FilledButton.icon(onPressed: () => trade(true), icon: const Icon(Icons.point_of_sale), label: const Text('بيع')),
+          FilledButton.icon(onPressed: () => trade(false), icon: const Icon(Icons.local_shipping), label: const Text('شراء')),
           OutlinedButton.icon(onPressed: adjust, icon: const Icon(Icons.scale), label: const Text('تعديل الكمية')),
           OutlinedButton.icon(onPressed: setMin, icon: const Icon(Icons.notifications_none), label: const Text('حد التنبيه')),
         ]),
@@ -310,7 +320,7 @@ class _MaterialDetailPageState extends State<MaterialDetailPage> {
         for (final h in moves)
           row(
             '${kinds[h['kind']]}${h['invoice_id'] == null ? '' : ' (فاتورة ${h['invoice_id']})'}',
-            '${(h['date'] as String).isEmpty ? '' : '${(h['date'] as String).substring(0, 10)}\n'}'
+            '${(h['date'] as String).isEmpty ? 'قبل التحديث' : (h['date'] as String).substring(0, 16).replaceFirst('T', ' ')}\n'
                 'قبل: ${qtyText(h['qty_before'] as int)}   بعد: ${qtyText(h['qty_after'] as int)}',
             '${(h['qty_after'] as int) > (h['qty_before'] as int) ? '+' : ''}${qtyText((h['qty_after'] as int) - (h['qty_before'] as int))}',
             h['invoice_id'] == null
@@ -514,6 +524,13 @@ class _ListsPageState extends State<ListsPage> {
     load();
   }
 
+  Future<void> remove(String name) async {
+    if (!await confirm(context, 'حذف "$name"؟')) return;
+    final done = await deleteEntry(db, table, table == 'categories' ? 'category' : 'unit', name);
+    if (!done && mounted) toast(context, 'لا يمكن حذفه لأنه مستعمل أو هو الوحيد');
+    load();
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: const Text('الأصناف والوحدات')),
@@ -532,7 +549,15 @@ class _ListsPageState extends State<ListsPage> {
             },
           ),
           for (final x in items)
-            Card(color: Colors.white, child: ListTile(title: Text(x), trailing: const Icon(Icons.edit), onTap: () => edit(x))),
+            Card(
+              color: Colors.white,
+              child: ListTile(
+                title: Text(x),
+                subtitle: const Text('اضغط للتعديل'),
+                trailing: IconButton(tooltip: 'حذف', icon: const Icon(Icons.delete_outline), onPressed: () => remove(x)),
+                onTap: () => edit(x),
+              ),
+            ),
         ]),
       );
 }
