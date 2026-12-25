@@ -174,7 +174,7 @@ class _MaterialsPageState extends State<MaterialsPage> {
                 load();
               }),
       ]),
-      floatingActionButton: !widget.pick ? null : FloatingActionButton.extended(
+      floatingActionButton: FloatingActionButton.extended(
           onPressed: () async {
             final id = await open<int>(context, MaterialForm(fromPurchase: widget.purchase));
             if (id == null) return;
@@ -208,7 +208,7 @@ class _MaterialsPageState extends State<MaterialsPage> {
         ),
         Expanded(
           child: rows.isEmpty
-              ? Center(child: Text(widget.pick ? 'لا توجد مواد. اضغط "مادة جديدة"' : 'لا توجد مواد. اضغط "إضافة مادة" في الأسفل'))
+              ? const Center(child: Text('لا توجد مواد. اضغط "مادة جديدة" للإضافة'))
               : ListView.builder(
                   padding: const EdgeInsets.fromLTRB(8, 4, 8, 88),
                   itemCount: rows.length,
