@@ -5,6 +5,7 @@ import 'package:sqflite/sqflite.dart';
 import 'backup.dart';
 import 'backup_page.dart';
 import 'common.dart';
+import 'dashboard.dart';
 import 'data.dart';
 import 'inventory.dart';
 import 'invoices.dart';
@@ -103,7 +104,7 @@ class App extends StatelessWidget {
       );
 }
 
-/// أربعة أقسام في الشريط السفلي، والمخزون هو الواجهة الأساسية
+/// أربعة أقسام في الشريط السفلي، واللوحة الرئيسية تظهر أولاً
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
   @override
@@ -111,22 +112,9 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  int tab = 0, version = 0;
+  int tab = 0;
 
-  Future<void> select(int i) async {
-    if (i == 1) {
-      // إضافة مادة تفتح كصفحة كاملة، وبعد الحفظ نرجع للمخزون
-      final id = await open<int>(context, const MaterialForm());
-      if (id != null && mounted) {
-        setState(() {
-          tab = 0;
-          version++;
-        });
-      }
-      return;
-    }
-    setState(() => tab = i);
-  }
+  void select(int i) => setState(() => tab = i);
 
   @override
   Widget build(BuildContext context) => PopScope(
@@ -136,11 +124,12 @@ class _HomePageState extends State<HomePage> {
         },
         child: Scaffold(
           body: KeyedSubtree(
-            key: ValueKey('$tab-$version'),
+            key: ValueKey(tab),
             child: switch (tab) {
+              1 => const MaterialsPage(),
               2 => const InvoicesPage(main: true),
               3 => const AccountsPage(),
-              _ => const MaterialsPage(),
+              _ => DashboardPage(onAccounts: () => select(3)),
             },
           ),
           bottomNavigationBar: NavigationBar(
@@ -149,8 +138,8 @@ class _HomePageState extends State<HomePage> {
             selectedIndex: tab,
             onDestinationSelected: select,
             destinations: const [
+              NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home), label: 'الرئيسية'),
               NavigationDestination(icon: Icon(Icons.inventory_2_outlined), selectedIcon: Icon(Icons.inventory_2), label: 'المخزون'),
-              NavigationDestination(icon: Icon(Icons.add_circle_outline), label: 'إضافة مادة'),
               NavigationDestination(icon: Icon(Icons.swap_horiz), label: 'بيع وشراء'),
               NavigationDestination(icon: Icon(Icons.account_balance_wallet_outlined), selectedIcon: Icon(Icons.account_balance_wallet), label: 'الحسابات'),
             ],
