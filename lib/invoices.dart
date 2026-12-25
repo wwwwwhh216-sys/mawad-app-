@@ -192,7 +192,9 @@ class _LineDialogState extends State<LineDialog> {
 
 /// سجل فواتير البيع والشراء
 class InvoicesPage extends StatefulWidget {
-  const InvoicesPage({super.key});
+  const InvoicesPage({super.key, this.main = false});
+  /// قسم "بيع وشراء": زرا البيع والشراء فوق سجل الفواتير
+  final bool main;
   @override
   State<InvoicesPage> createState() => _InvoicesPageState();
 }
@@ -215,8 +217,39 @@ class _InvoicesPageState extends State<InvoicesPage> {
     if (mounted && t == type) setState(() => rows = r);
   }
 
+  Future<void> create(bool sale) async {
+    await open(context, InvoicePage(sale: sale));
+    if (!mounted) return;
+    setState(() {
+      type = sale ? 'sale' : 'purchase';
+      rows = [];
+    });
+    load();
+  }
+
+  Widget big(IconData icon, String label, Color color, bool sale) => Expanded(
+        child: FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: color, padding: const EdgeInsets.symmetric(vertical: 20)),
+          onPressed: () => create(sale),
+          child: Column(children: [
+            Icon(icon, size: 34),
+            const SizedBox(height: 6),
+            Text(label, style: const TextStyle(fontSize: 18)),
+          ]),
+        ),
+      );
+
   @override
-  Widget build(BuildContext context) => listPage('الفواتير', 'اضغط على فاتورة لعرضها أو إلغائها', [
+  Widget build(BuildContext context) => listPage(widget.main ? 'بيع وشراء' : 'الفواتير', 'اضغط على فاتورة لعرضها أو إلغائها', [
+        if (widget.main)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Row(children: [
+              big(Icons.point_of_sale, 'بيع جديد', green, true),
+              const SizedBox(width: 12),
+              big(Icons.local_shipping, 'شراء جديد', blue, false),
+            ]),
+          ),
         SegmentedButton<String>(
           segments: const [
             ButtonSegment(value: 'sale', label: Text('البيع')),
