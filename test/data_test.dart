@@ -227,4 +227,13 @@ void main() {
     expect(await File(path).readAsBytes(), junk);
     await dir.delete(recursive: true);
   });
+
+  test('صافي النقد المسجل', () async {
+    final d = await fresh(), id = await add(d);
+    await saveInvoice(d, sale: true, lines: [line(id, 1000, 300)]);
+    await saveInvoice(d, sale: true, party: 'علي', credit: true, down: 100, lines: [line(id, 2000, 300)]);
+    await saveInvoice(d, sale: false, lines: [line(id, 1000, 50)]);
+    expect((await d.rawQuery(cashNetSql)).single['net'], 300 + 100 - 50);
+    await d.close();
+  });
 }
