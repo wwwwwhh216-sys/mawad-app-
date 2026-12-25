@@ -5,6 +5,7 @@ import 'package:sqflite/sqflite.dart';
 import 'common.dart';
 import 'data.dart';
 import 'invoices.dart';
+import 'screens.dart';
 
 bool isLow(Map<String, Object?> m) => m['stock'] == 0 || (m['stock'] as int) <= (m['min_stock'] as int);
 
@@ -77,6 +78,17 @@ class _MaterialsPageState extends State<MaterialsPage> {
       color: navy,
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
       child: Column(children: [
+        if (low > 0)
+          Card(
+            color: const Color(0xFFFFF3DC),
+            child: ListTile(
+              dense: true,
+              leading: const Icon(Icons.warning_amber, color: amber),
+              title: Text('$low مادة وصلت حد التنبيه', style: const TextStyle(fontWeight: FontWeight.bold)),
+              trailing: Text(lowOnly ? 'عرض الكل' : 'عرضها'),
+              onTap: () => setState(() => lowOnly = !lowOnly),
+            ),
+          ),
         Row(children: [
           stat('قيمة المخزون (كلفة)', money(all.fold<int>(0, (s, m) => s + costValue(m)))),
           stat('قيمته بسعر البيع', money(all.fold<int>(0, (s, m) => s + lineTotal(m['stock'] as int, m['sale_price'] as int)))),
@@ -126,6 +138,14 @@ class _MaterialsPageState extends State<MaterialsPage> {
               Text(qtyText(stock), style: TextStyle(color: color, fontSize: 20, fontWeight: FontWeight.bold)),
               Text(stock == 0 ? 'نفدت' : m['unit'] as String, style: TextStyle(color: color)),
             ]),
+            if (!widget.pick)
+              IconButton(
+                  tooltip: 'تعديل المادة',
+                  icon: const Icon(Icons.edit_outlined, color: navy),
+                  onPressed: () async {
+                    await open(context, MaterialForm(old: m));
+                    load();
+                  }),
           ]),
         ),
       ),
@@ -145,15 +165,16 @@ class _MaterialsPageState extends State<MaterialsPage> {
           itemBuilder: (_) => [for (final s in sorts.entries) PopupMenuItem(value: s.key, child: Text(s.value))],
         ),
         if (!widget.pick)
-          IconButton(
-              tooltip: 'الأصناف والوحدات',
-              icon: const Icon(Icons.tune),
+          TextButton.icon(
+              style: TextButton.styleFrom(foregroundColor: Colors.white),
+              icon: const Icon(Icons.settings),
+              label: const Text('الإعدادات'),
               onPressed: () async {
-                await open(context, const ListsPage());
+                await open(context, const SettingsPage());
                 load();
               }),
       ]),
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: !widget.pick ? null : FloatingActionButton.extended(
           onPressed: () async {
             final id = await open<int>(context, MaterialForm(fromPurchase: widget.purchase));
             if (id == null) return;
@@ -187,7 +208,7 @@ class _MaterialsPageState extends State<MaterialsPage> {
         ),
         Expanded(
           child: rows.isEmpty
-              ? const Center(child: Text('لا توجد مواد. اضغط "مادة جديدة" للإضافة'))
+              ? Center(child: Text(widget.pick ? 'لا توجد مواد. اضغط "مادة جديدة"' : 'لا توجد مواد. اضغط "إضافة مادة" في الأسفل'))
               : ListView.builder(
                   padding: const EdgeInsets.fromLTRB(8, 4, 8, 88),
                   itemCount: rows.length,
