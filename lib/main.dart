@@ -6,10 +6,9 @@ import 'backup.dart';
 import 'backup_page.dart';
 import 'common.dart';
 import 'data.dart';
-import 'debts.dart';
 import 'inventory.dart';
 import 'invoices.dart';
-import 'reports.dart';
+import 'screens.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -92,6 +91,7 @@ class App extends StatelessWidget {
         theme: ThemeData(
           colorScheme: ColorScheme.fromSeed(seedColor: navy, primary: navy, secondary: gold),
           scaffoldBackgroundColor: const Color(0xFFF3F4F7),
+          textTheme: const TextTheme(bodyLarge: TextStyle(fontSize: 17), bodyMedium: TextStyle(fontSize: 15.5)),
           appBarTheme: const AppBarTheme(backgroundColor: navy, foregroundColor: Colors.white),
           inputDecorationTheme: InputDecorationTheme(
               filled: true, fillColor: Colors.white,
@@ -103,6 +103,7 @@ class App extends StatelessWidget {
       );
 }
 
+/// أربعة أقسام في الشريط السفلي، والمخزون هو الواجهة الأساسية
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
   @override
@@ -110,103 +111,50 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  int sales = 0, profit = 0, debts = 0, stockValue = 0, low = 0;
+  int tab = 0, version = 0;
 
-  @override
-  void initState() {
-    super.initState();
-    load();
-  }
-
-  Future<void> load() async {
-    final r = await db.rawQuery(daySql, ['sale', 10, today()]);
-    final d = await db.rawQuery(balancesSql, ['sale', 'sale']);
-    final m = await db.query('materials', columns: ['stock', 'cost', 'min_stock'], where: 'archived = 0');
-    if (!mounted) return;
-    setState(() {
-      sales = sum(r, 'total');
-      profit = sum(r, 'profit');
-      debts = d.fold<int>(0, (s, x) => s + ((x['bal'] as int) > 0 ? x['bal'] as int : 0));
-      stockValue = m.fold<int>(0, (s, x) => s + costValue(x));
-      low = m.where(isLow).length;
-    });
-  }
-
-  Future<void> go(Widget page) async {
-    await open(context, page);
-    if (mounted) load();
+  Future<void> select(int i) async {
+    if (i == 1) {
+      // إضافة مادة تفتح كصفحة كاملة، وبعد الحفظ نرجع للمخزون
+      final id = await open<int>(context, const MaterialForm());
+      if (id != null && mounted) {
+        setState(() {
+          tab = 0;
+          version++;
+        });
+      }
+      return;
+    }
+    setState(() => tab = i);
   }
 
   @override
-  Widget build(BuildContext context) {
-    Widget tile(IconData icon, String title, Color color, Widget page) => Card(
-          color: Colors.white,
-          child: InkWell(
-            onTap: () => go(page),
-            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-              CircleAvatar(radius: 22, backgroundColor: color, child: Icon(icon, color: Colors.white)),
-              const SizedBox(height: 6),
-              Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-            ]),
+  Widget build(BuildContext context) => PopScope(
+        canPop: tab == 0,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) setState(() => tab = 0);
+        },
+        child: Scaffold(
+          body: KeyedSubtree(
+            key: ValueKey('$tab-$version'),
+            child: switch (tab) {
+              2 => const InvoicesPage(main: true),
+              3 => const AccountsPage(),
+              _ => const MaterialsPage(),
+            },
           ),
-        );
-    Widget stat(String t, int v) => Expanded(
-          child: Column(children: [
-            Text(t, style: const TextStyle(color: Colors.white70)),
-            FittedBox(child: Text(money(v), style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold))),
-          ]),
-        );
-    return Scaffold(
-      appBar: AppBar(title: const Text('إدارة المخزن'), centerTitle: true),
-      body: ListView(padding: const EdgeInsets.all(12), children: [
-        Card(
-          color: navy,
-          child: ListTile(
-            contentPadding: const EdgeInsets.all(16),
-            leading: const Icon(Icons.inventory_2, color: gold, size: 40),
-            title: const Text('المخزون', style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
-            subtitle: Text('القيمة: ${money(stockValue)}\nمواد منخفضة: $low', style: const TextStyle(color: Colors.white70)),
-            onTap: () => go(const MaterialsPage()),
+          bottomNavigationBar: NavigationBar(
+            height: 72,
+            backgroundColor: Colors.white,
+            selectedIndex: tab,
+            onDestinationSelected: select,
+            destinations: const [
+              NavigationDestination(icon: Icon(Icons.inventory_2_outlined), selectedIcon: Icon(Icons.inventory_2), label: 'المخزون'),
+              NavigationDestination(icon: Icon(Icons.add_circle_outline), label: 'إضافة مادة'),
+              NavigationDestination(icon: Icon(Icons.swap_horiz), label: 'بيع وشراء'),
+              NavigationDestination(icon: Icon(Icons.account_balance_wallet_outlined), selectedIcon: Icon(Icons.account_balance_wallet), label: 'الحسابات'),
+            ],
           ),
         ),
-        if (low > 0)
-          Card(
-            color: const Color(0xFFFFF3DC),
-            child: ListTile(
-              leading: const Icon(Icons.warning_amber, color: amber),
-              title: Text('$low مادة وصلت حد التنبيه'),
-              trailing: const Icon(Icons.chevron_left),
-              onTap: () => go(const MaterialsPage(lowOnly: true)),
-            ),
-          ),
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(color: navy, borderRadius: BorderRadius.circular(14)),
-          child: Row(children: [stat('مبيعات اليوم', sales), stat('ربح اليوم', profit), stat('ديون الزبائن', debts)]),
-        ),
-        GridView.count(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            crossAxisCount: 2,
-            childAspectRatio: 1.5,
-            children: [
-              tile(Icons.point_of_sale, 'بيع جديد', green, const InvoicePage(sale: true)),
-              tile(Icons.local_shipping, 'شراء جديد', blue, const InvoicePage(sale: false)),
-              tile(Icons.add_box, 'إضافة مادة', amber, const MaterialForm()),
-              tile(Icons.description, 'الفواتير', navy, const InvoicesPage()),
-              tile(Icons.receipt_long, 'مبيعات اليوم', green, const DayPage('sale')),
-              tile(Icons.shopping_bag, 'مشتريات اليوم', blue, const DayPage('purchase')),
-              tile(Icons.trending_up, 'ربح اليوم', amber, const ProfitPage()),
-              tile(Icons.bar_chart, 'الأرباح', green, const ProfitsPage()),
-              tile(Icons.account_balance_wallet, 'ديون الزبائن', red, const DebtsPage()),
-              tile(Icons.calendar_month, 'الأقساط', red, const InstallmentsPage()),
-              tile(Icons.payments, 'التسديد', green, const PaymentsPage()),
-              tile(Icons.tune, 'الأصناف والوحدات', navy, const ListsPage()),
-              tile(Icons.assessment, 'التقارير', blue, const ReportsPage()),
-              tile(Icons.backup, 'النسخ الاحتياطي', navy, const BackupPage()),
-            ]),
-      ]),
-    );
-  }
+      );
 }
-
