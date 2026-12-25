@@ -619,3 +619,9 @@ Future<Report> report(Database db, String from, String to) async {
     await db.rawQuery(reportTopSql, [from, to]),
   );
 }
+
+/// صافي النقد المسجل منذ البداية: بيع نقدي وتسديدات الزبائن ناقص شراء نقدي وتسديدات المجهزين.
+/// ليس رصيد صندوق: لا يشمل رصيداً افتتاحياً ولا مصاريف. قراءة فقط.
+const cashNetSql = '''SELECT
+  IFNULL((SELECT SUM(CASE WHEN type = 'sale' THEN total ELSE -total END) FROM invoices WHERE cancelled = 0 AND credit = 0), 0)
+  + IFNULL((SELECT SUM(CASE WHEN type = 'sale' THEN amount ELSE -amount END) FROM payments WHERE cancelled = 0), 0) AS net''';
