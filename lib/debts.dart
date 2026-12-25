@@ -4,13 +4,15 @@ import 'common.dart';
 import 'data.dart';
 
 class DebtsPage extends StatefulWidget {
-  const DebtsPage({super.key});
+  const DebtsPage({super.key, this.type = 'sale'});
+  /// التبويب الذي يفتح أولاً: sale زبائن، purchase مجهزين
+  final String type;
   @override
   State<DebtsPage> createState() => _DebtsPageState();
 }
 
 class _DebtsPageState extends State<DebtsPage> {
-  String type = 'sale';
+  late String type = widget.type;
   List<Map<String, Object?>> rows = [];
 
   @override
