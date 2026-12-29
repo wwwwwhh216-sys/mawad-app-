@@ -18,6 +18,13 @@ jobs:
           rm -f test/widget_test.dart
           flutter pub get
           dart run sqflite_common_ffi_web:setup
+      - name: Match sqlite3.wasm to the sqlite3 package
+        run: |
+          V=$(awk '/^  sqlite3:$/{f=1} f && /^    version:/{gsub(/"/,"",$2); print $2; exit}' pubspec.lock)
+          test -n "$V"
+          echo "sqlite3 $V"
+          curl -fsSL --retry 3 -o web/sqlite3.wasm "https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-$V/sqlite3.wasm"
+          head -c 4 web/sqlite3.wasm | od -An -tx1 | grep -q '00 61 73 6d'
       - name: Analyze
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
       - name: Test
@@ -26,6 +33,12 @@ jobs:
           flutter test test/data_test.dart test/demo_data_test.dart test/web_imports_test.dart
       - name: Build web
         run: flutter build web --release -t lib/main_web.dart
+      - name: Browser test
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pw"
+          "$RUNNER_TEMP/pw/bin/pip" install playwright==1.55.0
+          "$RUNNER_TEMP/pw/bin/python" -m playwright install --with-deps chromium webkit
+          "$RUNNER_TEMP/pw/bin/python" test/web_browser_test.py
       - uses: actions/upload-artifact@v7
         with:
           name: web-demo-build
