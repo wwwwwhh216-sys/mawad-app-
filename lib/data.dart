@@ -1,7 +1,8 @@
 /// منطق قاعدة البيانات والحسابات (بدون واجهات) حتى يمكن اختباره
+import 'dart:math';
 import 'package:sqflite/sqflite.dart';
 
-const dbVersion = 7;
+const dbVersion = 8;
 const maxMoney = 1000000000, maxQty = 1000000000; // الكمية بأجزاء الألف
 const defaultUnits = ['قطعة', 'متر', 'لفة', 'كيس', 'طن', 'متر مكعب'];
 const defaultCats = ['شاشات وتلفزيونات', 'سخانات', 'مراوح ومبردات', 'خلاطات', 'أجهزة منزلية', 'وايرات وكهربائيات', 'أخرى'];
@@ -47,6 +48,17 @@ int? parseQty(String s) {
   return v > maxQty ? null : v;
 }
 
+final _random = Random.secure();
+
+/// معرّف ثابت عشوائي (UUID v4) لكل سجل، يُولَّد مرة واحدة ولا يتغير
+String newUuid() {
+  final b = List<int>.generate(16, (_) => _random.nextInt(256));
+  b[6] = (b[6] & 0x0F) | 0x40;
+  b[8] = (b[8] & 0x3F) | 0x80;
+  final h = b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+  return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
+}
+
 String now() => DateTime.now().toIso8601String();
 String today() => now().substring(0, 10);
 int sum(List<Map<String, Object?>> rows, String key) => rows.fold<int>(0, (s, r) => s + ((r[key] ?? 0) as int));
@@ -72,6 +84,7 @@ Future<void> migrateDb(Database d, int old, int version) async {
   if (old < 5) await upgrade5(d);
   if (old < 6) await upgrade6(d);
   if (old < 7 && version >= 7) await upgrade7(d);
+  if (old < 8 && version >= 8) await upgrade8(d);
 }
 
 Future<void> upgrade2(Database d) async {
@@ -180,17 +193,17 @@ Future<void> upgrade6(Database d) async {
     // إعادة بناء سجل الحركات من البيانات القديمة
     final id = m['id'] as int;
     var qty = m['opening'] as int;
-    if (qty != 0) await _move(d, id, 'opening', 0, qty, date: '');
+    if (qty != 0) await _move(d, id, 'opening', 0, qty, date: '', legacy: true);
     for (final h in history.where((h) => h['mid'] == id)) {
       final kind = h['kind'] as String, date = h['date'] as String;
       final before = kind == 'adjust' ? h['old_qty'] as int : qty;
-      if (before != qty) await _move(d, id, 'reconcile', qty, before, date: date);
+      if (before != qty) await _move(d, id, 'reconcile', qty, before, date: date, legacy: true);
       qty = kind == 'adjust' ? h['new_qty'] as int : before + (kind == 'sale' ? -1 : 1) * (h['qty'] as int);
-      await _move(d, id, kind, before, qty, invoiceId: h['invoice_id'] as int?, date: date);
+      await _move(d, id, kind, before, qty, invoiceId: h['invoice_id'] as int?, date: date, legacy: true);
     }
-    if (qty != m['stock']) await _move(d, id, 'reconcile', qty, m['stock'] as int);
+    if (qty != m['stock']) await _move(d, id, 'reconcile', qty, m['stock'] as int, legacy: true);
     // نقطة أساس مؤكدة للكمية والمتوسط، ومنها يعاد الحساب عند الإلغاء
-    await _move(d, id, 'base', m['stock'] as int, m['stock'] as int, cost: m['cost'] as int);
+    await _move(d, id, 'base', m['stock'] as int, m['stock'] as int, cost: m['cost'] as int, legacy: true);
   }
 }
 
@@ -229,7 +242,7 @@ Future<void> upgrade7(Database d) async {
   if (!columns.any((c) => c['name'] == 'cost')) {
     await d.execute('ALTER TABLE movements ADD COLUMN cost INTEGER');
     for (final m in await d.query('materials', columns: ['id', 'stock', 'cost'])) {
-      await _move(d, m['id'] as int, 'base', m['stock'] as int, m['stock'] as int, cost: m['cost'] as int);
+      await _move(d, m['id'] as int, 'base', m['stock'] as int, m['stock'] as int, cost: m['cost'] as int, legacy: true);
     }
   }
   for (final q in [...v7Sql, ...v7Backfill]) {
@@ -237,12 +250,67 @@ Future<void> upgrade7(Database d) async {
   }
 }
 
+/// الإصدار 8: معرّفات ثابتة وجداول المزامنة (فارغة حتى ربط الجهاز). إضافة فقط.
+/// تعمل داخل معاملة الترقية، فأي خطأ يرجع القاعدة كاملة للإصدار السابق.
+const uuidTables = [
+  'materials', 'customers', 'categories', 'units', 'invoices',
+  'invoice_lines', 'payments', 'installments', 'adjustments', 'movements',
+];
+
+const materialLinksSql = '''UPDATE materials SET
+  category_uuid = (SELECT uuid FROM categories c WHERE c.name = materials.category),
+  unit_uuid = (SELECT uuid FROM units u WHERE u.name = materials.unit)''';
+
+const v8Tables = [
+  '''CREATE TABLE outbox(
+    op_id TEXT NOT NULL PRIMARY KEY,
+    device_seq INTEGER NOT NULL UNIQUE,
+    type TEXT NOT NULL,
+    schema_version INTEGER NOT NULL,
+    payload TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','sent','accepted','settled','held')),
+    server_seq INTEGER,
+    user_id TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT)''',
+  '''CREATE TABLE sync_state(
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    store_id TEXT,
+    device_id TEXT,
+    device_code TEXT,
+    last_server_seq INTEGER NOT NULL DEFAULT 0,
+    next_device_seq INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended')),
+    lease_expires TEXT)''',
+];
+
+Future<void> upgrade8(Database d) async {
+  for (final table in uuidTables) {
+    await d.execute('ALTER TABLE $table ADD COLUMN uuid TEXT');
+    final batch = d.batch();
+    for (final r in await d.query(table, columns: ['id'])) {
+      batch.update(table, {'uuid': newUuid()}, where: 'id = ?', whereArgs: [r['id']]);
+    }
+    await batch.commit(noResult: true);
+    await d.execute('CREATE UNIQUE INDEX ${table}_uuid ON $table(uuid)');
+  }
+  await d.execute('ALTER TABLE materials ADD COLUMN category_uuid TEXT');
+  await d.execute('ALTER TABLE materials ADD COLUMN unit_uuid TEXT');
+  await d.execute(materialLinksSql);
+  for (final q in v8Tables) {
+    await d.execute(q);
+  }
+}
+
+Future<void> _linkMaterial(DatabaseExecutor t, int id) => t.rawUpdate('$materialLinksSql WHERE id = ?', [id]);
+
 // ---------------- العملاء والديون ----------------
 /// يرجع معرّف العميل وينشئه عند الحاجة
 Future<int?> customerId(DatabaseExecutor t, String type, String name, [String phone = '']) async {
   if (name.isEmpty) return null;
   final found = await t.query('customers', where: 'type = ? AND name = ?', whereArgs: [type, name]);
-  final id = found.isEmpty ? await t.insert('customers', {'type': type, 'name': name}) : found.first['id'] as int;
+  final id = found.isEmpty ? await t.insert('customers', {'uuid': newUuid(), 'type': type, 'name': name}) : found.first['id'] as int;
   if (phone.trim().isNotEmpty) {
     await t.update('customers', {'phone': latin(phone)}, where: 'id = ?', whereArgs: [id]);
   }
@@ -256,7 +324,7 @@ Future<void> editCustomer(Database db, int id, String name, String phone) =>
 Future<void> addDebt(Database db, String name, String phone, int amount, String note) => db.transaction((t) async {
       final id = await customerId(t, 'sale', name, phone);
       await t.insert('invoices',
-          {'type': 'sale', 'party': name, 'party_id': id, 'credit': 1, 'total': amount, 'note': note, 'date': now()});
+          {'uuid': newUuid(), 'type': 'sale', 'party': name, 'party_id': id, 'credit': 1, 'total': amount, 'note': note, 'date': now()});
     });
 
 /// يلغى التسديد دون حذفه من القاعدة، وترجع أقساطه غير مدفوعة
@@ -273,8 +341,9 @@ Future<bool> deleteEntry(Database db, String table, String column, String name) 
       return true;
     });
 
-Future<void> _move(DatabaseExecutor t, int material, String kind, int before, int after, {int? invoiceId, int? cost, String? date}) =>
+Future<void> _move(DatabaseExecutor t, int material, String kind, int before, int after, {int? invoiceId, int? cost, String? date, bool legacy = false}) =>
     t.insert('movements', {
+      if (!legacy) 'uuid': newUuid(), // ترقيتا 6 و7 تسبقان وجود العمود
       'material_id': material, 'kind': kind, 'qty_before': before, 'qty_after': after,
       'invoice_id': invoiceId, 'cost': cost, 'date': date ?? now(),
     });
@@ -285,7 +354,8 @@ Future<Map<String, Object?>> materialById(DatabaseExecutor t, int id) async =>
 
 Future<int> createMaterial(Database db, Map<String, Object?> data, int cost, int qty) =>
     db.transaction((t) async {
-      final id = await t.insert('materials', {...data, 'cost': cost, 'last_buy': cost, 'stock': qty, 'opening': qty});
+      final id = await t.insert('materials', {...data, 'uuid': newUuid(), 'cost': cost, 'last_buy': cost, 'stock': qty, 'opening': qty});
+      await _linkMaterial(t, id);
       await _move(t, id, 'opening', 0, qty, cost: cost);
       return id;
     });
@@ -294,6 +364,7 @@ Future<int> createMaterial(Database db, Map<String, Object?> data, int cost, int
 Future<void> updateMaterial(Database db, int id, Map<String, Object?> data, int cost) => db.transaction((t) async {
       final old = await materialById(t, id);
       await t.update('materials', {...data, 'cost': cost}, where: 'id = ?', whereArgs: [id]);
+      await _linkMaterial(t, id);
       final stock = old['stock'] as int;
       if (old['cost'] != cost) await _move(t, id, 'cost_edit', stock, stock, cost: cost);
     });
@@ -301,7 +372,7 @@ Future<void> updateMaterial(Database db, int id, Map<String, Object?> data, int 
 Future<void> adjustStock(Database db, int id, int qty) => db.transaction((t) async {
       final old = (await materialById(t, id))['stock'] as int;
       if (old == qty) return;
-      await t.insert('adjustments', {'material_id': id, 'old_qty': old, 'new_qty': qty, 'date': now()});
+      await t.insert('adjustments', {'uuid': newUuid(), 'material_id': id, 'old_qty': old, 'new_qty': qty, 'date': now()});
       await t.update('materials', {'stock': qty}, where: 'id = ?', whereArgs: [id]);
       await _move(t, id, 'adjust', old, qty);
     });
@@ -336,7 +407,7 @@ Future<int> saveInvoice(Database db,
   return db.transaction((t) async {
     final pid = await customerId(t, type, party, phone);
     final inv = await t.insert('invoices', {
-      'type': type, 'party': party, 'party_id': pid, 'note': note, 'credit': credit ? 1 : 0, 'total': total, 'date': now(),
+      'uuid': newUuid(), 'type': type, 'party': party, 'party_id': pid, 'note': note, 'credit': credit ? 1 : 0, 'total': total, 'date': now(),
     });
     for (final l in lines) {
       final m = await materialById(t, l.id);
@@ -346,7 +417,7 @@ Future<int> saveInvoice(Database db,
       // متوسط الكلفة المرجح يتغير بالشراء فقط
       final cost = sale ? oldCost : _average(stock, oldCost, l.qty, l.price);
       await t.insert('invoice_lines', {
-        'invoice_id': inv, 'material_id': l.id, 'name': m['name'], 'unit': m['unit'], 'qty': l.qty, 'price': l.price, 'cost': cost, 'total': l.total,
+        'uuid': newUuid(), 'invoice_id': inv, 'material_id': l.id, 'name': m['name'], 'unit': m['unit'], 'qty': l.qty, 'price': l.price, 'cost': cost, 'total': l.total,
         'serial': l.serial, 'warranty': sale ? l.warranty : 0,
       });
       await t.update('materials', {'stock': newStock, 'cost': cost, if (!sale) 'last_buy': l.price},
@@ -355,7 +426,7 @@ Future<int> saveInvoice(Database db,
     }
     // الدفعة المقدمة تخص هذه الفاتورة ولا تطفي أقساط دين سابق
     if (down > 0) {
-      await t.insert('payments', {'type': type, 'party': party, 'party_id': pid, 'amount': down, 'date': now(), 'invoice_id': inv});
+      await t.insert('payments', {'uuid': newUuid(), 'type': type, 'party': party, 'party_id': pid, 'amount': down, 'date': now(), 'invoice_id': inv});
     }
     return inv;
   });
@@ -527,7 +598,7 @@ Future<void> addPayment(Database db, int party, int amount, [int? first]) =>
     db.transaction((t) async {
       final c = (await t.query('customers', where: 'id = ?', whereArgs: [party])).single;
       final type = c['type'] as String, name = c['name'] as String;
-      final id = await t.insert('payments', {'type': type, 'party': name, 'party_id': party, 'amount': amount, 'date': now()});
+      final id = await t.insert('payments', {'uuid': newUuid(), 'type': type, 'party': name, 'party_id': party, 'amount': amount, 'date': now()});
       if (type != 'sale') return;
       var left = amount;
       final due = await t.query('installments',
@@ -540,7 +611,7 @@ Future<void> addPayment(Database db, int party, int amount, [int? first]) =>
           left -= a;
         } else {
           await t.update('installments', {'amount': a - left}, where: 'id = ?', whereArgs: [x['id']]);
-          await t.insert('installments', {'party': name, 'party_id': party, 'amount': left, 'due': x['due'], 'payment_id': id});
+          await t.insert('installments', {'uuid': newUuid(), 'party': name, 'party_id': party, 'amount': left, 'due': x['due'], 'payment_id': id});
           left = 0;
         }
       }

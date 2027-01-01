@@ -461,7 +461,7 @@ class _MaterialFormState extends State<MaterialForm> {
               onPressed: () async {
                 final v = await ask(context, 'إضافة $label', ['اسم $label']);
                 if (v == null || v[0].isEmpty) return;
-                await db.insert(table, {'name': v[0]}, conflictAlgorithm: ConflictAlgorithm.ignore);
+                await db.insert(table, {'uuid': newUuid(), 'name': v[0]}, conflictAlgorithm: ConflictAlgorithm.ignore);
                 onPick(v[0]);
                 await loadLists();
               }),
@@ -535,7 +535,7 @@ class _ListsPageState extends State<ListsPage> {
     if (v == null || v[0].isEmpty || v[0] == old) return;
     try {
       if (old == null) {
-        await db.insert(table, {'name': v[0]});
+        await db.insert(table, {'uuid': newUuid(), 'name': v[0]});
       } else {
         await renameEntry(db, table, table == 'categories' ? 'category' : 'unit', old, v[0]);
       }

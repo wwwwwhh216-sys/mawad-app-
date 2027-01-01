@@ -143,7 +143,7 @@ class _LedgerPageState extends State<LedgerPage> {
     for (var i = 0; i < n; i++) {
       final last = DateTime(first.year, first.month + i + 1, 0).day;
       final due = DateTime(first.year, first.month + i, first.day > last ? last : first.day);
-      batch.insert('installments', {'party': party, 'party_id': widget.partyId, 'amount': i == n - 1 ? free - (free ~/ n) * (n - 1) : free ~/ n, 'due': due.toIso8601String().substring(0, 10)});
+      batch.insert('installments', {'uuid': newUuid(), 'party': party, 'party_id': widget.partyId, 'amount': i == n - 1 ? free - (free ~/ n) * (n - 1) : free ~/ n, 'due': due.toIso8601String().substring(0, 10)});
     }
     await batch.commit(noResult: true);
     if (mounted) toast(context, 'تم، تلقاها بقسم الأقساط');

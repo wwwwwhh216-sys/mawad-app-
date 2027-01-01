@@ -227,6 +227,20 @@ const requiredSchema = <int, Map<String, List<String>>>{
     'installments': ['party_id'],
     'invoice_lines': ['name', 'unit'],
   },
+  8: {
+    'materials': ['uuid', 'category_uuid', 'unit_uuid'],
+    'customers': ['uuid'],
+    'categories': ['uuid'],
+    'units': ['uuid'],
+    'invoices': ['uuid'],
+    'invoice_lines': ['uuid'],
+    'payments': ['uuid'],
+    'installments': ['uuid'],
+    'adjustments': ['uuid'],
+    'movements': ['uuid'],
+    'outbox': ['op_id', 'device_seq', 'type', 'schema_version', 'payload', 'created_at', 'state'],
+    'sync_state': ['store_id', 'device_id', 'last_server_seq', 'next_device_seq', 'status'],
+  },
 };
 
 class BackupInfo {
