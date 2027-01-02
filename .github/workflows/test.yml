@@ -1,7 +1,7 @@
 name: Tests
 on:
   push:
-    branches: [phase1-sync-base, phase1-step2-uuid]
+    branches: [phase1-sync-base, phase1-step2-uuid, phase1-step3-backup]
 permissions:
   contents: read
 jobs:

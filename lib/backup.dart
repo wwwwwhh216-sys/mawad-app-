@@ -238,8 +238,13 @@ const requiredSchema = <int, Map<String, List<String>>>{
     'installments': ['uuid'],
     'adjustments': ['uuid'],
     'movements': ['uuid'],
-    'outbox': ['op_id', 'device_seq', 'type', 'schema_version', 'payload', 'created_at', 'state'],
-    'sync_state': ['store_id', 'device_id', 'last_server_seq', 'next_device_seq', 'status'],
+    'outbox': [
+      'op_id', 'device_seq', 'type', 'schema_version', 'payload', 'created_at', 'state',
+      'server_seq', 'user_id', 'attempts', 'error',
+    ],
+    'sync_state': [
+      'id', 'store_id', 'device_id', 'device_code', 'last_server_seq', 'next_device_seq', 'status', 'lease_expires',
+    ],
   },
 };
 
